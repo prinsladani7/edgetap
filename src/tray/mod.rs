@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ES_AUTOHSCROLL, GetCursorPos, GetMessageW, GetWindowTextLengthW, GetWindowTextW, HICON,
     ICONINFO, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MF_CHECKED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow,
+    RegisterWindowMessageW, SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow,
     SetWindowTextW, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu,
     TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETFONT, WNDCLASSW, WS_BORDER,
@@ -325,23 +325,7 @@ fn show_context_menu(state: &mut TrayState) {
     let hdr = wide(&format!("Mode: {}", status.label));
     let _ = unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(hdr.as_ptr())) };
 
-    let feat = wide(&format!(
-        "Vol: {} | Bright: {}",
-        if state.controller.audio_status_text().starts_with("Ready") {
-            "Ready"
-        } else {
-            "Unavail"
-        },
-        if state
-            .controller
-            .brightness_status_text()
-            .starts_with("Ready")
-        {
-            "Ready"
-        } else {
-            "Unavail"
-        }
-    ));
+    let feat = wide("Vol: On-demand | Bright: On-demand");
     let _ = unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(feat.as_ptr())) };
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
 
@@ -1194,7 +1178,9 @@ unsafe extern "system" fn settings_wnd_proc(
                                 open_with_shell(&state.controller.config_path().to_string_lossy());
                             }
                             ID_BTN_CLOSE => {
-                                let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                                let _ = unsafe { DestroyWindow(hwnd) };
+                                state.settings = None;
+                                crate::app::trim_working_set();
                             }
                             _ => {}
                         }
@@ -1204,7 +1190,15 @@ unsafe extern "system" fn settings_wnd_proc(
             LRESULT(0)
         }
         WM_CLOSE => {
-            let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            TRAY_STATE.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(state) = guard.as_mut() {
+                        state.settings = None;
+                    }
+                }
+            });
+            let _ = unsafe { DestroyWindow(hwnd) };
+            crate::app::trim_working_set();
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

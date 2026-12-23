@@ -340,6 +340,7 @@ impl InputAdapter for WmPointerPtpAdapter {
 
         let handle = thread::Builder::new()
             .name("edgetap-wm-pointer".to_string())
+            .stack_size(128 * 1024)
             .spawn(move || {
                 let hinstance = match unsafe { GetModuleHandleW(None) } {
                     Ok(h) => h,

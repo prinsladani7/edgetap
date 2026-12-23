@@ -621,9 +621,9 @@ impl ThreadCtx {
             dropped,
             epoch: Instant::now(),
             devices: HashMap::new(),
-            raw_buf: Vec::with_capacity(256),
-            report_scratch: Vec::with_capacity(64),
-            events_scratch: Vec::with_capacity(8),
+            raw_buf: Vec::with_capacity(64),
+            report_scratch: Vec::with_capacity(32),
+            events_scratch: Vec::with_capacity(4),
         }
     }
 
@@ -856,6 +856,7 @@ impl InputAdapter for RawInputPtpAdapter {
 
         let handle = thread::Builder::new()
             .name("edgetap-rawinput-ptp".to_string())
+            .stack_size(128 * 1024)
             .spawn(move || {
                 let hinstance = match unsafe { GetModuleHandleW(None) } {
                     Ok(h) => h,

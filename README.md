@@ -33,19 +33,14 @@ Right-click the **EdgeTap** tray icon to:
 
 See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibility probe and which interactive finger tests still require human confirmation.
 
-## Quick Start (Extract ZIP & Run `Setup.exe`)
+## Quick Start (Single-File `EdgeTap-Setup.exe` — Recommended)
 
-1. Download and extract the entire `edgetap-0.3.0-x86_64-pc-windows-msvc.zip` archive.
-2. Double-click **`Setup.exe`** (native Win32 installer, **no Administrator/UAC required**).
-3. Choose your options during setup:
-   - Custom install location (default: `%LOCALAPPDATA%\Programs\EdgeTap`, with **Browse...**)
-   - **Create Desktop shortcut** (`EdgeTap.lnk` with custom icon)
-   - **Create Start Menu shortcut** (shows up in Windows 11 Start / Apps search)
-   - **Register in Windows Installed Apps** (`Settings > Apps > Installed apps` with icon & working **Uninstall** button)
-   - **Start EdgeTap automatically when I sign in to Windows** (optional `HKCU\...\Run\EdgeTap`)
-   - **Launch EdgeTap immediately after setup finishes**
-4. Upgrades preserve your existing `%LOCALAPPDATA%\EdgeTap\config.toml`.
-5. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder). You can choose whether to keep or delete saved settings.
+1. Download and double-click **`EdgeTap-Setup.exe`** (`1.73 MB` standalone single-file installer — **no ZIP extraction, no PowerShell, no Administrator/UAC required**).
+2. Choose **Standard installation** (Start Menu, Installed Apps, optional Desktop shortcut & Start with Windows) or **Portable installation** (self-contained folder, zero registry changes).
+3. Upgrades stop any running `edgetap.exe` and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
+4. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder).
+
+A portable ZIP (`edgetap-0.4.0-x86_64-pc-windows-msvc.zip`) is also published alongside `EdgeTap-Setup.exe`.
 
 ### Optional Feasibility Probe (Recommended First)
 
@@ -57,7 +52,7 @@ Run the interactive probe to verify live physical touchpad contact delivery (inc
 ### Silent Setup / Uninstall Flags
 
 ```powershell
-.\Setup.exe --silent [--install-dir <path>] [--no-desktop-shortcut] [--no-start-menu] [--no-register-app] [--autostart] [--launch]
+.\EdgeTap-Setup.exe --silent [--portable] [--install-dir <path>] [--no-desktop-shortcut] [--no-start-menu] [--no-register-app] [--autostart] [--launch]
 .\Uninstall.exe --uninstall --silent [--delete-settings]
 ```
 
@@ -87,9 +82,10 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 Outputs:
-- `target\x86_64-pc-windows-msvc\release\Setup.exe` (native Win32 setup/uninstall wizard)
-- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.14 MB` stripped, no UPX)
-- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`0.31 MB` stripped, no UPX)
+- `target\x86_64-pc-windows-msvc\release\Setup.exe` (`323.5 KB` clean installer/uninstaller stub)
+- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.08 MB` stripped, `opt-level = "z"`, no UPX)
+- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`0.30 MB` stripped, no UPX)
+- Run `.\scripts\package.ps1; .\scripts\build-installer.ps1` to generate `dist\EdgeTap-Setup.exe` (`1.73 MB` standalone single-file installer).
 
 ## Documentation
 

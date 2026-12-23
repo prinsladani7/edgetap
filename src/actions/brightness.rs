@@ -84,6 +84,7 @@ impl WmiBrightness {
         let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), BackendError>>(1);
         let handle = thread::Builder::new()
             .name("edgetap-wmi-brightness".to_string())
+            .stack_size(128 * 1024)
             .spawn(move || brightness_worker_loop(rx, init_tx))
             .map_err(|e| {
                 BackendError::Unavailable(format!("failed to spawn brightness worker: {e}"))
@@ -639,23 +640,68 @@ fn brightness_worker_loop(
 }
 
 /// Optional read-only probe summary for external monitors using DXVA2 MCCS/DDC-CI.
-/// NEVER invoked automatically for internal laptop panels.
+/// Loads `dxva2.dll` dynamically via `LoadLibraryW` so normal background runs never pull it into memory.
 pub fn probe_dxva2_external_summary() -> Vec<String> {
-    use windows::Win32::Devices::Display::{
-        DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
-        GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR,
-    };
-    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Devices::Display::PHYSICAL_MONITOR;
+    use windows::Win32::Foundation::{FreeLibrary, HANDLE, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
-    use windows::core::BOOL;
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::core::{BOOL, PCSTR, PCWSTR};
+
+    type GetNumFn = unsafe extern "system" fn(HMONITOR, *mut u32) -> BOOL;
+    type GetPhysFn = unsafe extern "system" fn(HMONITOR, u32, *mut PHYSICAL_MONITOR) -> BOOL;
+    type DestroyPhysFn = unsafe extern "system" fn(u32, *mut PHYSICAL_MONITOR) -> BOOL;
+    type GetBriFn = unsafe extern "system" fn(HANDLE, *mut u32, *mut u32, *mut u32) -> i32;
+
+    let dll_name: Vec<u16> = "dxva2.dll\0".encode_utf16().collect();
+    let Ok(hmod) = (unsafe { LoadLibraryW(PCWSTR(dll_name.as_ptr())) }) else {
+        return vec!["dxva2.dll unavailable on this system".to_string()];
+    };
+
+    let get_num: Option<GetNumFn> = unsafe {
+        GetProcAddress(
+            hmod,
+            PCSTR(c"GetNumberOfPhysicalMonitorsFromHMONITOR".as_ptr().cast()),
+        )
+        .map(|p| std::mem::transmute::<_, GetNumFn>(p))
+    };
+    let get_phys: Option<GetPhysFn> = unsafe {
+        GetProcAddress(
+            hmod,
+            PCSTR(c"GetPhysicalMonitorsFromHMONITOR".as_ptr().cast()),
+        )
+        .map(|p| std::mem::transmute::<_, GetPhysFn>(p))
+    };
+    let destroy_phys: Option<DestroyPhysFn> = unsafe {
+        GetProcAddress(hmod, PCSTR(c"DestroyPhysicalMonitors".as_ptr().cast()))
+            .map(|p| std::mem::transmute::<_, DestroyPhysFn>(p))
+    };
+    let get_bri: Option<GetBriFn> = unsafe {
+        GetProcAddress(hmod, PCSTR(c"GetMonitorBrightness".as_ptr().cast()))
+            .map(|p| std::mem::transmute::<_, GetBriFn>(p))
+    };
+
+    struct DxvaCtx<'a> {
+        get_num: GetNumFn,
+        get_phys: GetPhysFn,
+        destroy_phys: DestroyPhysFn,
+        get_bri: GetBriFn,
+        out: &'a mut Vec<String>,
+    }
+
+    let (Some(get_num), Some(get_phys), Some(destroy_phys), Some(get_bri)) =
+        (get_num, get_phys, destroy_phys, get_bri)
+    else {
+        let _ = unsafe { FreeLibrary(hmod) };
+        return vec!["dxva2.dll exports unavailable".to_string()];
+    };
 
     unsafe extern "system" fn cb(hmon: HMONITOR, _hdc: HDC, _rc: *mut RECT, data: LPARAM) -> BOOL {
-        let out = unsafe { &mut *(data.0 as *mut Vec<String>) };
+        let ctx = unsafe { &mut *(data.0 as *mut DxvaCtx<'_>) };
         let mut count = 0u32;
-        if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count) }.is_ok() && count > 0
-        {
+        if unsafe { (ctx.get_num)(hmon, &mut count) }.as_bool() && count > 0 {
             let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
-            if unsafe { GetPhysicalMonitorsFromHMONITOR(hmon, &mut monitors) }.is_ok() {
+            if unsafe { (ctx.get_phys)(hmon, count, monitors.as_mut_ptr()) }.as_bool() {
                 for m in &monitors {
                     let desc_buf = m.szPhysicalMonitorDescription;
                     let end = desc_buf
@@ -667,32 +713,40 @@ pub fn probe_dxva2_external_summary() -> Vec<String> {
                     let mut cur_b = 0u32;
                     let mut max_b = 0u32;
                     let supported = unsafe {
-                        GetMonitorBrightness(m.hPhysicalMonitor, &mut min_b, &mut cur_b, &mut max_b)
+                        (ctx.get_bri)(m.hPhysicalMonitor, &mut min_b, &mut cur_b, &mut max_b)
                     } != 0;
                     if supported {
-                        out.push(format!(
+                        ctx.out.push(format!(
                             "{desc}: MCCS readable ({cur_b} in {min_b}..={max_b})"
                         ));
                     } else {
-                        out.push(format!(
+                        ctx.out.push(format!(
                             "{desc}: external brightness not supported or not validated"
                         ));
                     }
                 }
-                let _ = unsafe { DestroyPhysicalMonitors(&monitors) };
+                let _ = unsafe { (ctx.destroy_phys)(count, monitors.as_mut_ptr()) };
             }
         }
         BOOL(1)
     }
 
     let mut summary = Vec::new();
+    let mut ctx = DxvaCtx {
+        get_num,
+        get_phys,
+        destroy_phys,
+        get_bri,
+        out: &mut summary,
+    };
     let _ = unsafe {
         EnumDisplayMonitors(
             None,
             None,
             Some(cb),
-            LPARAM((&mut summary as *mut Vec<String>).cast::<()>() as isize),
+            LPARAM((&mut ctx as *mut DxvaCtx<'_>).cast::<()>() as isize),
         )
     };
+    let _ = unsafe { FreeLibrary(hmod) };
     summary
 }

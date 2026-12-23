@@ -61,6 +61,7 @@ impl CoreAudioVolume {
         let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), BackendError>>(1);
         let handle = thread::Builder::new()
             .name("edgetap-audio-com".to_string())
+            .stack_size(128 * 1024)
             .spawn(move || volume_worker_loop(rx, init_tx))
             .map_err(|e| BackendError::Unavailable(format!("failed to spawn audio worker: {e}")))?;
 

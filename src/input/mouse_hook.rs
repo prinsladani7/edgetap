@@ -114,6 +114,7 @@ impl InputAdapter for MouseHookScreenEdgeAdapter {
 
         let handle = thread::Builder::new()
             .name("edgetap-mouse-hook".to_string())
+            .stack_size(128 * 1024)
             .spawn(move || {
                 let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as f32;
                 let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as f32;

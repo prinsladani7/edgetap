@@ -1,16 +1,143 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+
+/// Reclaim cold startup/UI pages back to Windows so idle Working Set stays minimal.
+pub fn trim_working_set() {
+    // SAFETY: safe documented Win32 working-set hint on the current process.
+    let _ = unsafe { K32EmptyWorkingSet(GetCurrentProcess()) };
+}
+
+/// Lazy Core Audio wrapper: avoids loading `AUDIOSES.DLL` and spawning COM RPC threads while idle.
+struct LazyCoreAudio {
+    inner: Mutex<Option<Arc<CoreAudioVolume>>>,
+}
+
+impl LazyCoreAudio {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(None),
+        }
+    }
+
+    fn peek(&self) -> Option<Arc<CoreAudioVolume>> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn get_or_init(&self) -> Result<Arc<CoreAudioVolume>, crate::events::BackendError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(v) = guard.as_ref() {
+            return Ok(Arc::clone(v));
+        }
+        let created = Arc::new(CoreAudioVolume::new()?);
+        *guard = Some(Arc::clone(&created));
+        Ok(created)
+    }
+}
+
+impl VolumeControl for LazyCoreAudio {
+    fn get_scalar(&self) -> Result<f32, crate::events::BackendError> {
+        self.get_or_init()?.get_scalar()
+    }
+    fn set_scalar(&self, value: f32) -> Result<(), crate::events::BackendError> {
+        self.get_or_init()?.set_scalar(value)
+    }
+    fn is_muted(&self) -> Result<bool, crate::events::BackendError> {
+        self.get_or_init()?.is_muted()
+    }
+    fn set_muted(&self, muted: bool) -> Result<(), crate::events::BackendError> {
+        self.get_or_init()?.set_muted(muted)
+    }
+    fn toggle_mute(&self) -> Result<bool, crate::events::BackendError> {
+        self.get_or_init()?.toggle_mute()
+    }
+    fn endpoint_name(&self) -> Result<String, crate::events::BackendError> {
+        self.get_or_init()?.endpoint_name()
+    }
+    fn refresh_endpoint(&self) -> Result<(), crate::events::BackendError> {
+        if let Some(v) = self.peek() {
+            v.refresh_endpoint()
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Lazy WMI internal brightness wrapper: avoids loading `fastprox.dll`/`wbem*` COM pools while idle.
+struct LazyWmiBrightness {
+    inner: Mutex<Option<Arc<WmiBrightness>>>,
+}
+
+impl LazyWmiBrightness {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(None),
+        }
+    }
+
+    fn peek(&self) -> Option<Arc<WmiBrightness>> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn get_or_init(&self) -> Result<Arc<WmiBrightness>, crate::events::BackendError> {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(b) = guard.as_ref() {
+            return Ok(Arc::clone(b));
+        }
+        let created = Arc::new(WmiBrightness::new()?);
+        *guard = Some(Arc::clone(&created));
+        Ok(created)
+    }
+}
+
+impl BrightnessControl for LazyWmiBrightness {
+    fn discover_targets(
+        &self,
+    ) -> Result<Vec<crate::actions::brightness::BrightnessTarget>, crate::events::BackendError>
+    {
+        self.get_or_init()?.discover_targets()
+    }
+    fn get_current(&self) -> Result<u8, crate::events::BackendError> {
+        self.get_or_init()?.get_current()
+    }
+    fn set_percent(&self, value: u8) -> Result<u8, crate::events::BackendError> {
+        self.get_or_init()?.set_percent(value)
+    }
+    fn capabilities(&self) -> crate::actions::brightness::BrightnessCapabilities {
+        if let Some(b) = self.peek() {
+            b.capabilities()
+        } else {
+            match self.get_or_init() {
+                Ok(b) => b.capabilities(),
+                Err(e) => crate::actions::brightness::BrightnessCapabilities {
+                    readable: false,
+                    writable: false,
+                    supported_levels: Vec::new(),
+                    active_target: None,
+                    status_message: e.to_string(),
+                },
+            }
+        }
+    }
+    fn refresh_targets(&self) -> Result<(), crate::events::BackendError> {
+        if let Some(b) = self.peek() {
+            b.refresh_targets()
+        } else {
+            Ok(())
+        }
+    }
+}
 use windows::core::PCWSTR;
 
 use crate::actions::brightness::{BrightnessControl, WmiBrightness};
@@ -34,8 +161,8 @@ use crate::logging::LocalLogger;
 
 const RUN_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "EdgeTap";
-const EVENT_CHANNEL_BOUND: usize = 512;
-const ACTION_CHANNEL_BOUND: usize = 64;
+const EVENT_CHANNEL_BOUND: usize = 256;
+const ACTION_CHANNEL_BOUND: usize = 32;
 
 /// User-scoped single-instance mutex guard (`Local\EdgeTap_SingleInstance_<username>`).
 pub struct SingleInstanceGuard {
@@ -164,7 +291,7 @@ pub struct AppController {
     input_status: Mutex<ActiveInputStatus>,
     adapter: Mutex<Option<Box<dyn InputAdapter>>>,
     event_tx: SyncSender<InputEvent>,
-    action_tx: Sender<ActionJob>,
+    action_tx: SyncSender<ActionJob>,
     volume: Option<Arc<dyn VolumeControl>>,
     brightness: Option<Arc<dyn BrightnessControl>>,
     engine_thread: Option<JoinHandle<()>>,
@@ -195,31 +322,11 @@ impl AppController {
             logger.warn("config", &format!("{}: {}", issue.key, issue.message));
         }
 
-        let volume: Option<Arc<dyn VolumeControl>> = match CoreAudioVolume::new() {
-            Ok(v) => {
-                let name = v.endpoint_name().unwrap_or_else(|_| "unknown".to_string());
-                logger.info("audio", &format!("Core Audio ready: {name}"));
-                Some(Arc::new(v))
-            }
-            Err(e) => {
-                logger.warn("audio", &format!("Core Audio unavailable: {e}"));
-                None
-            }
-        };
-
+        // Lazy on-demand backends: keep AUDIOSES/fastprox/COM RPC pools unloaded during idle startup.
+        let volume: Option<Arc<dyn VolumeControl>> = Some(Arc::new(LazyCoreAudio::new()));
         let brightness: Option<Arc<dyn BrightnessControl>> =
             if cfg.brightness.backend == BrightnessBackendKind::WmiInternalFirst {
-                match WmiBrightness::new() {
-                    Ok(b) => {
-                        let caps = b.capabilities();
-                        logger.info("brightness", &caps.status_message);
-                        Some(Arc::new(b))
-                    }
-                    Err(e) => {
-                        logger.warn("brightness", &format!("WMI brightness unavailable: {e}"));
-                        None
-                    }
-                }
+                Some(Arc::new(LazyWmiBrightness::new()))
             } else {
                 None
             };
@@ -229,15 +336,16 @@ impl AppController {
         let dropped_counter = Arc::new(AtomicU64::new(0));
 
         let (event_tx, event_rx) = mpsc::sync_channel::<InputEvent>(EVENT_CHANNEL_BOUND);
-        let (action_tx, action_rx) = mpsc::channel::<ActionJob>();
+        let (action_tx, action_rx) = mpsc::sync_channel::<ActionJob>(ACTION_CHANNEL_BOUND);
 
-        // Dedicated action worker thread (never stalls input callbacks or gesture engine).
+        // Dedicated action worker thread (128 KB stack, bounded channel).
         let act_vol = volume.clone();
         let act_bri = brightness.clone();
         let act_cfg = cfg.clone();
         let act_log = logger.clone();
         let action_thread = thread::Builder::new()
             .name("edgetap-actions".to_string())
+            .stack_size(128 * 1024)
             .spawn(move || {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     action_worker_loop(action_rx, act_vol, act_bri, act_cfg, act_log);
@@ -245,7 +353,7 @@ impl AppController {
             })
             .map_err(|e| format!("failed to spawn action worker: {e}"))?;
 
-        // Dedicated event-driven gesture engine thread (0% CPU idle: blocks on recv() when no tap window active).
+        // Dedicated event-driven gesture engine thread (128 KB stack, 0% CPU idle).
         let eng_enabled = Arc::clone(&enabled);
         let eng_paused = Arc::clone(&paused);
         let eng_vol = volume.clone();
@@ -259,6 +367,7 @@ impl AppController {
 
         let engine_thread = thread::Builder::new()
             .name("edgetap-gesture-engine".to_string())
+            .stack_size(128 * 1024)
             .spawn(move || {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     gesture_worker_loop(
@@ -296,6 +405,7 @@ impl AppController {
 
         let _ = shared_engine_cfg;
         controller.apply_input_mode(cfg.app.input_mode, cfg.app.allow_screen_edge_auto_fallback);
+        trim_working_set();
         Ok(controller)
     }
 
@@ -377,7 +487,7 @@ impl AppController {
         let _ = self
             .event_tx
             .try_send(InputEvent::Reset(ResetReason::PowerSuspendOrResume));
-        let _ = self.action_tx.send(ActionJob::RefreshDevices);
+        let _ = self.action_tx.try_send(ActionJob::RefreshDevices);
         self.logger.info(
             "lifecycle",
             "Power event received; gesture state reset and backends refreshed",
@@ -388,7 +498,7 @@ impl AppController {
         let _ = self
             .event_tx
             .try_send(InputEvent::Reset(ResetReason::DisplayChanged));
-        let _ = self.action_tx.send(ActionJob::RefreshDevices);
+        let _ = self.action_tx.try_send(ActionJob::RefreshDevices);
         self.logger.info(
             "lifecycle",
             "Display topology changed; gesture state reset and brightness targets refreshed",
@@ -403,7 +513,7 @@ impl AppController {
         *self.config.lock().unwrap_or_else(|p| p.into_inner()) = cfg.clone();
         let _ = self
             .action_tx
-            .send(ActionJob::ReloadExecutor(Box::new(cfg)));
+            .try_send(ActionJob::ReloadExecutor(Box::new(cfg)));
         self.apply_input_mode(mode, auto);
         Ok(())
     }
@@ -420,7 +530,7 @@ impl AppController {
         }
         let _ = self
             .action_tx
-            .send(ActionJob::ReloadExecutor(Box::new(new_cfg)));
+            .try_send(ActionJob::ReloadExecutor(Box::new(new_cfg)));
         let _ = self
             .event_tx
             .try_send(InputEvent::Reset(ResetReason::ConfigReloaded));
@@ -638,7 +748,7 @@ impl AppController {
         let _ = self
             .event_tx
             .try_send(InputEvent::Reset(ResetReason::Shutdown));
-        let _ = self.action_tx.send(ActionJob::Shutdown);
+        let _ = self.action_tx.try_send(ActionJob::Shutdown);
         if let Some(h) = self.engine_thread.take() {
             let _ = h.join();
         }
@@ -656,7 +766,7 @@ fn gesture_worker_loop(
     paused: Arc<AtomicBool>,
     volume: Option<Arc<dyn VolumeControl>>,
     brightness: Option<Arc<dyn BrightnessControl>>,
-    action_tx: Sender<ActionJob>,
+    action_tx: SyncSender<ActionJob>,
     logger: LocalLogger,
 ) {
     let epoch = Instant::now();
@@ -733,7 +843,7 @@ fn gesture_worker_loop(
 
 fn dispatch_commands(
     cmds: Vec<GestureCommand>,
-    action_tx: &Sender<ActionJob>,
+    action_tx: &SyncSender<ActionJob>,
     cached: &mut SystemSnapshot,
     logger: &LocalLogger,
 ) {
@@ -741,11 +851,11 @@ fn dispatch_commands(
         match cmd {
             GestureCommand::SetVolumePercent { percent, .. } => {
                 cached.volume_percent = Some(percent);
-                let _ = action_tx.send(ActionJob::SetVolume(percent / 100.0));
+                let _ = action_tx.try_send(ActionJob::SetVolume(percent / 100.0));
             }
             GestureCommand::SetBrightnessPercent { percent, .. } => {
                 cached.brightness_percent = Some(percent);
-                let _ = action_tx.send(ActionJob::SetBrightness(percent.round() as u8));
+                let _ = action_tx.try_send(ActionJob::SetBrightness(percent.round() as u8));
             }
             GestureCommand::CornerTap {
                 corner, tap_count, ..
@@ -754,7 +864,7 @@ fn dispatch_commands(
                     "gesture",
                     &format!("Corner tap dispatched: {:?} {:?}", corner, tap_count),
                 );
-                let _ = action_tx.send(ActionJob::CornerTap { corner, tap_count });
+                let _ = action_tx.try_send(ActionJob::CornerTap { corner, tap_count });
             }
             GestureCommand::StateChanged { .. } => {}
         }
@@ -773,7 +883,6 @@ fn action_worker_loop(
         &cfg.recognition.allowed_url_schemes,
         volume.clone(),
     );
-    let _ = ACTION_CHANNEL_BOUND;
 
     while let Ok(job) = rx.recv() {
         match job {
