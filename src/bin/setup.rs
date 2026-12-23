@@ -1,14 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Standalone single-file & extracted native Win32 Setup / Uninstall Wizard for EdgeTap.
+//! Professional Standalone Single-File Setup & Uninstall Wizard for EdgeTap (`EdgeTap-Setup.exe`).
 //!
-//! - Supports Windhawk-style **single-file standalone installer (`EdgeTap-Setup.exe`)** via a
-//!   CRC32-verified appended payload overlay (zero dropper packing, zero extra crates), AND
-//!   falls back cleanly to adjacent files when launched as `Setup.exe` from an extracted ZIP.
-//! - Offers **Standard installation** (Start Menu, Installed Apps, optional Desktop shortcut &
-//!   autostart) vs **Portable installation** (self-contained folder, zero registry edits).
-//! - Copies ONLY the clean stub bytes (`[0..payload_offset]`) as `Uninstall.exe` (~300 KB).
-//! - Zero Electron/WebView, zero external installer runtime, zero Administrator/UAC required.
+//! - Common Controls v6 + Per-Monitor DPI Awareness V2 + `asInvoker` manifest (no UAC Installer Detection!)
+//! - CRC-32-verified appended payload overlay (standalone single `.exe` — no ZIP extraction needed!)
+//! - Non-blocking background install thread (window stays responsive, guards against mid-install close)
+//! - Zero console flashes (`CREATE_NO_WINDOW` on `taskkill.exe` and deferred uninstall cleanup)
+//! - Comprehensive validation: corrupt/truncated overlay check, path safety guard, free disk space
+//!   check, explicit `PermissionDenied` hints, warning reporting, and `%LOCALAPPDATA%\EdgeTap\logs\setup.log`
+//! - Full keyboard navigation (`IsDialogMessageW`), dark slate header + teal accent + crisp white card
 
 #[cfg(not(windows))]
 fn main() {
@@ -18,27 +18,41 @@ fn main() {
 #[cfg(windows)]
 mod win_setup {
     use std::ffi::c_void;
-    use std::fs::{self, File};
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+    use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
+    use std::thread;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use edgetap::icon::{ICON_SIZE, build_ico_bytes, generate_icon_bgra_top_down};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, CreateFontW,
-        DIB_RGB_COLORS, DeleteObject, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
-        FONT_QUALITY, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HFONT, HGDIOBJ,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateBitmap, CreateDIBSection,
+        CreateFontW, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, EndPaint, FONT_CHARSET,
+        FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD,
+        FillRect, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
+        ScreenToClient, SetBkColor, SetTextColor,
     };
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoTaskMemFree, CoUninitialize, IPersistFile,
     };
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_SZ, RegCloseKey, RegCreateKeyExW,
         RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    };
+    use windows::Win32::UI::Controls::{
+        ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    };
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
     use windows::Win32::UI::Shell::{
@@ -47,12 +61,15 @@ mod win_setup {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BS_AUTOCHECKBOX, BS_AUTORADIOBUTTON, CreateIconIndirect, CreateWindowExW, DefWindowProcW,
-        DestroyIcon, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GetMessageW,
-        GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL, ICONINFO,
-        MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MSG, MessageBoxW, PostQuitMessage, RegisterClassW,
-        SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, TranslateMessage,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WM_SETICON,
-        WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+        DestroyIcon, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GetClientRect, GetMessageW,
+        GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU,
+        ICON_BIG, ICON_SMALL, ICONINFO, IsDialogMessageW, MB_ICONERROR, MB_ICONINFORMATION,
+        MB_ICONWARNING, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+        SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SendMessageW, SetForegroundWindow, SetWindowPos,
+        SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+        WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_ERASEBKGND,
+        WM_PAINT, WM_SETFONT, WM_SETICON, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_GROUP,
+        WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{Interface, PCWSTR, PWSTR};
 
@@ -61,15 +78,28 @@ mod win_setup {
     const PUBLISHER: &str = "EdgeTap Contributors";
     const REPO_URL: &str = "https://github.com/prinsladani7/edgetap";
 
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const MIN_FREE_DISK_BYTES: u64 = 10 * 1024 * 1024; // 10 MB safety margin
+
     const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
     const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EdgeTap";
     const UNINSTALL_PARENT: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
     const RUN_VALUE: &str = "EdgeTap";
 
-    /// Appended overlay footer format (28 bytes at EOF):
-    /// `[payload bytes][manifest bytes][payload_offset: u64 LE][manifest_len: u64 LE][crc32: u32 LE][magic: 8B]`
     const OVERLAY_MAGIC: &[u8; 8] = b"EDGETP04";
     const OVERLAY_FOOTER_LEN: u64 = 28;
+
+    // Color palette (COLORREF = 0x00BBGGRR)
+    const COL_HEADER_BG: COLORREF = COLORREF(0x002A_170F); // #0F172A
+    const COL_ACCENT_TEAL: COLORREF = COLORREF(0x00A6_B814); // #14B8A6
+    const COL_BODY_BG: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
+    const COL_FOOTER_BG: COLORREF = COLORREF(0x00FC_FAF8); // #F8FAFC
+    const COL_DIVIDER: COLORREF = COLORREF(0x00F0_E8E2); // #E2E8F0
+    const COL_TEXT_DARK: COLORREF = COLORREF(0x002A_170F); // #0F172A
+    const COL_TEXT_LIGHT: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
+    const COL_TEXT_TEAL_LIGHT: COLORREF = COLORREF(0x00D4_EA5E); // #5EEAD4
+    const COL_STATUS_OK: COLORREF = COLORREF(0x0057_7A04); // #047A57
+    const COL_STATUS_ERR: COLORREF = COLORREF(0x0026_26DC); // #DC2626
 
     const BM_GETCHECK: u32 = 0x00F0;
     const BM_SETCHECK: u32 = 0x00F1;
@@ -80,6 +110,9 @@ mod win_setup {
     const PBM_SETRANGE32: u32 = 0x0406;
     const PBM_SETPOS: u32 = 0x0402;
 
+    const WM_SETUP_PROGRESS: u32 = WM_APP + 10;
+    const WM_SETUP_DONE: u32 = WM_APP + 11;
+
     const ID_RADIO_STANDARD: usize = 4000;
     const ID_RADIO_PORTABLE: usize = 4001;
     const ID_BTN_BROWSE: usize = 4002;
@@ -87,7 +120,34 @@ mod win_setup {
     const ID_BTN_CANCEL: usize = 4004;
     const ID_BTN_UNINSTALL: usize = 4010;
 
-    /// Pure IEEE 802.3 CRC-32 (zero extra crate dependency) for payload integrity verification.
+    static SHARED_PROGRESS_MSG: OnceLock<Mutex<String>> = OnceLock::new();
+    static SHARED_DONE_RESULT: OnceLock<Mutex<Option<Result<String, String>>>> = OnceLock::new();
+
+    fn log_setup(msg: &str) {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let dir = PathBuf::from(local).join("EdgeTap").join("logs");
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("setup.log"))
+        {
+            let clean: String = msg
+                .chars()
+                .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                .collect();
+            let _ = writeln!(f, "[{ts}] {clean}");
+        }
+    }
+
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc: u32 = 0xFFFF_FFFF;
         for &b in bytes {
@@ -111,57 +171,102 @@ mod win_setup {
         entries: Vec<EmbeddedEntry>,
     }
 
-    fn read_embedded_overlay(exe_path: &Path) -> Option<EmbeddedOverlay> {
-        let mut f = File::open(exe_path).ok()?;
-        let file_len = f.metadata().ok()?.len();
+    enum OverlayState {
+        Absent,
+        Valid(EmbeddedOverlay),
+        Corrupt(String),
+    }
+
+    fn read_embedded_overlay(exe_path: &Path) -> OverlayState {
+        let mut f = match File::open(exe_path) {
+            Ok(file) => file,
+            Err(e) => return OverlayState::Corrupt(format!("Cannot read installer file: {e}")),
+        };
+        let file_len = match f.metadata() {
+            Ok(m) => m.len(),
+            Err(e) => return OverlayState::Corrupt(format!("Cannot stat installer file: {e}")),
+        };
         if file_len < OVERLAY_FOOTER_LEN {
-            return None;
+            return OverlayState::Absent;
         }
-        f.seek(SeekFrom::End(-(OVERLAY_FOOTER_LEN as i64))).ok()?;
+        if f.seek(SeekFrom::End(-(OVERLAY_FOOTER_LEN as i64))).is_err() {
+            return OverlayState::Absent;
+        }
         let mut footer = [0u8; OVERLAY_FOOTER_LEN as usize];
-        f.read_exact(&mut footer).ok()?;
+        if f.read_exact(&mut footer).is_err() {
+            return OverlayState::Absent;
+        }
         if &footer[20..28] != OVERLAY_MAGIC {
-            return None;
+            return OverlayState::Absent;
         }
 
-        let payload_offset = u64::from_le_bytes(footer[0..8].try_into().ok()?);
-        let manifest_len = u64::from_le_bytes(footer[8..16].try_into().ok()?);
-        let expected_crc = u32::from_le_bytes(footer[16..20].try_into().ok()?);
-        let manifest_start = file_len.checked_sub(OVERLAY_FOOTER_LEN + manifest_len)?;
+        let Ok(po_bytes) = footer[0..8].try_into() else {
+            return OverlayState::Corrupt("Malformed installer footer offset.".to_string());
+        };
+        let Ok(ml_bytes) = footer[8..16].try_into() else {
+            return OverlayState::Corrupt("Malformed installer footer length.".to_string());
+        };
+        let Ok(crc_bytes) = footer[16..20].try_into() else {
+            return OverlayState::Corrupt("Malformed installer checksum.".to_string());
+        };
+        let payload_offset = u64::from_le_bytes(po_bytes);
+        let manifest_len = u64::from_le_bytes(ml_bytes);
+        let expected_crc = u32::from_le_bytes(crc_bytes);
+
+        let Some(manifest_start) = file_len.checked_sub(OVERLAY_FOOTER_LEN + manifest_len) else {
+            return OverlayState::Corrupt(
+                "Installer file appears truncated or corrupted. Please re-download EdgeTap-Setup.exe.".to_string(),
+            );
+        };
         if payload_offset >= manifest_start || manifest_len > 1024 * 1024 {
-            return None;
+            return OverlayState::Corrupt(
+                "Installer metadata is invalid or corrupted. Please re-download EdgeTap-Setup.exe."
+                    .to_string(),
+            );
         }
-
-        f.seek(SeekFrom::Start(payload_offset)).ok()?;
+        if f.seek(SeekFrom::Start(payload_offset)).is_err() {
+            return OverlayState::Corrupt("Failed to seek embedded payload.".to_string());
+        }
         let body_len = (manifest_start + manifest_len - payload_offset) as usize;
         let mut body = vec![0u8; body_len];
-        f.read_exact(&mut body).ok()?;
+        if f.read_exact(&mut body).is_err() {
+            return OverlayState::Corrupt(
+                "Installer payload could not be read completely. Please re-download EdgeTap-Setup.exe.".to_string(),
+            );
+        }
         if crc32(&body) != expected_crc {
-            return None;
+            return OverlayState::Corrupt(
+                "Installer integrity check failed (CRC-32 mismatch). The download may be corrupted or incomplete — please re-download EdgeTap-Setup.exe.".to_string(),
+            );
         }
 
         let payload_len = manifest_start - payload_offset;
-        let manifest_str = std::str::from_utf8(&body[payload_len as usize..]).ok()?;
+        let Ok(manifest_str) = std::str::from_utf8(&body[payload_len as usize..]) else {
+            return OverlayState::Corrupt("Embedded manifest is not valid UTF-8.".to_string());
+        };
         let mut entries = Vec::new();
         for line in manifest_str.lines() {
             if line.trim().is_empty() {
                 continue;
             }
             let mut parts = line.splitn(3, '|');
-            let off: u64 = parts.next()?.parse().ok()?;
-            let len: u64 = parts.next()?.parse().ok()?;
-            let rel = parts.next()?;
-            // Strict path traversal guard on manifest entries.
+            let (Some(o_s), Some(l_s), Some(rel)) = (parts.next(), parts.next(), parts.next())
+            else {
+                return OverlayState::Corrupt("Malformed manifest entry.".to_string());
+            };
+            let (Ok(off), Ok(len)) = (o_s.parse::<u64>(), l_s.parse::<u64>()) else {
+                return OverlayState::Corrupt("Non-numeric manifest entry.".to_string());
+            };
             if rel.is_empty()
                 || rel.contains("..")
                 || rel.starts_with('/')
                 || rel.starts_with('\\')
                 || rel.contains(':')
             {
-                return None;
+                return OverlayState::Corrupt(format!("Unsafe manifest path rejected: '{rel}'"));
             }
-            if off.checked_add(len)? > payload_len {
-                return None;
+            if off.checked_add(len).is_none_or(|end| end > payload_len) {
+                return OverlayState::Corrupt(format!("Manifest entry out of bounds: '{rel}'"));
             }
             entries.push(EmbeddedEntry {
                 rel_path: rel.to_string(),
@@ -169,15 +274,87 @@ mod win_setup {
                 len,
             });
         }
-
         if entries.is_empty() {
-            None
+            OverlayState::Corrupt("Installer payload contains zero files.".to_string())
         } else {
-            Some(EmbeddedOverlay {
+            OverlayState::Valid(EmbeddedOverlay {
                 payload_offset,
                 entries,
             })
         }
+    }
+
+    fn format_io_err(action: &str, path: &Path, e: &std::io::Error) -> String {
+        if e.kind() == ErrorKind::PermissionDenied {
+            format!(
+                "Permission denied while {action} '{}'. Choose a user-writable folder such as {} (no admin needed).",
+                path.display(),
+                default_install_dir().display()
+            )
+        } else {
+            format!("Failed while {action} '{}': {e}", path.display())
+        }
+    }
+
+    fn validate_install_dir(dir: &Path) -> Result<(), String> {
+        let s = dir.to_string_lossy();
+        if s.trim().is_empty() {
+            return Err("Please choose a destination folder.".to_string());
+        }
+        if !dir.is_absolute() {
+            return Err(
+                "Destination folder must be a full absolute path (e.g. C:\\Users\\...\\EdgeTap)."
+                    .to_string(),
+            );
+        }
+        let lower = s.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        if lower.len() <= 3 && lower.ends_with(':') {
+            return Err(
+                "Cannot install directly to a drive root. Choose a subfolder such as EdgeTap."
+                    .to_string(),
+            );
+        }
+        for forbidden in [
+            "\\windows",
+            "\\windows\\system32",
+            "\\system volume information",
+        ] {
+            if lower.ends_with(forbidden) || lower.contains(&format!("{forbidden}\\")) {
+                return Err(format!(
+                    "Cannot install into a protected Windows system folder ('{}'). Choose a user folder.",
+                    dir.display()
+                ));
+            }
+        }
+        if s.chars()
+            .any(|c| matches!(c, '*' | '?' | '"' | '<' | '>' | '|' | '\0'))
+        {
+            return Err("Destination folder contains invalid characters.".to_string());
+        }
+        Ok(())
+    }
+
+    fn check_free_disk_space(dir: &Path) -> Result<(), String> {
+        // Walk up to the nearest existing ancestor so GetDiskFreeSpaceExW succeeds before mkdir.
+        let mut probe = dir;
+        while !probe.exists() {
+            match probe.parent() {
+                Some(p) => probe = p,
+                None => return Ok(()),
+            }
+        }
+        let w = wide(&probe.to_string_lossy());
+        let mut avail = 0u64;
+        if unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut avail), None, None) }.is_ok()
+            && avail < MIN_FREE_DISK_BYTES
+        {
+            return Err(format!(
+                "Insufficient free disk space on '{}' ({:.1} MB available; at least 10 MB required).",
+                probe.display(),
+                avail as f64 / (1024.0 * 1024.0)
+            ));
+        }
+        Ok(())
     }
 
     fn copy_clean_stub(
@@ -187,17 +364,16 @@ mod win_setup {
     ) -> Result<u64, String> {
         match stub_len {
             Some(len) => {
-                let mut src =
-                    File::open(current_exe).map_err(|e| format!("open stub failed: {e}"))?;
-                let mut out =
-                    File::create(dst).map_err(|e| format!("create Uninstall.exe failed: {e}"))?;
+                let mut src = File::open(current_exe)
+                    .map_err(|e| format_io_err("opening installer stub", current_exe, &e))?;
+                let mut out = File::create(dst)
+                    .map_err(|e| format_io_err("creating Uninstall.exe", dst, &e))?;
                 let mut limited = (&mut src).take(len);
                 std::io::copy(&mut limited, &mut out)
-                    .map_err(|e| format!("write Uninstall.exe failed: {e}"))
+                    .map_err(|e| format_io_err("writing Uninstall.exe", dst, &e))
             }
-            None => {
-                fs::copy(current_exe, dst).map_err(|e| format!("Failed to copy Uninstall.exe: {e}"))
-            }
+            None => fs::copy(current_exe, dst)
+                .map_err(|e| format_io_err("copying Uninstall.exe", dst, &e)),
         }
     }
 
@@ -226,6 +402,22 @@ mod win_setup {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn scale_dpi(px: i32, dpi: u32) -> i32 {
+        ((px as i64 * dpi as i64) + 48) as i32 / 96
+    }
+
+    fn enable_dark_caption(hwnd: HWND) {
+        let dark: i32 = 1;
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            )
+        };
     }
 
     pub fn default_install_dir() -> PathBuf {
@@ -266,11 +458,13 @@ mod win_setup {
             && (path.join("edgetap.exe").is_file() || path.join("Uninstall.exe").is_file())
     }
 
+    /// Stop any running `edgetap.exe` silently (CREATE_NO_WINDOW prevents black console flash!).
     fn stop_running_edgetap() {
         let _ = Command::new("taskkill.exe")
             .args(["/F", "/IM", "edgetap.exe"])
-            .status();
-        std::thread::sleep(std::time::Duration::from_millis(250));
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        thread::sleep(std::time::Duration::from_millis(250));
     }
 
     fn create_shortcut(
@@ -282,11 +476,10 @@ mod win_setup {
     ) -> Result<(), String> {
         if let Some(parent) = lnk_path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create shortcut folder: {e}"))?;
+                .map_err(|e| format_io_err("creating shortcut folder", parent, &e))?;
         }
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let need_uninit = hr.is_ok();
-
         let res = (|| -> Result<(), String> {
             let link: IShellLinkW =
                 unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
@@ -298,23 +491,22 @@ mod win_setup {
             let lnk_w = wide(&lnk_path.to_string_lossy());
             unsafe {
                 link.SetPath(PCWSTR(target_w.as_ptr()))
-                    .map_err(|e| format!("SetPath failed: {e}"))?;
+                    .map_err(|e| format!("Shortcut SetPath failed: {e}"))?;
                 link.SetWorkingDirectory(PCWSTR(dir_w.as_ptr()))
-                    .map_err(|e| format!("SetWorkingDirectory failed: {e}"))?;
+                    .map_err(|e| format!("Shortcut SetWorkingDirectory failed: {e}"))?;
                 link.SetDescription(PCWSTR(desc_w.as_ptr()))
-                    .map_err(|e| format!("SetDescription failed: {e}"))?;
+                    .map_err(|e| format!("Shortcut SetDescription failed: {e}"))?;
                 link.SetIconLocation(PCWSTR(icon_w.as_ptr()), 0)
-                    .map_err(|e| format!("SetIconLocation failed: {e}"))?;
+                    .map_err(|e| format!("Shortcut SetIconLocation failed: {e}"))?;
                 let persist: IPersistFile = link
                     .cast()
                     .map_err(|e| format!("QueryInterface(IPersistFile) failed: {e}"))?;
                 persist
                     .Save(PCWSTR(lnk_w.as_ptr()), true)
-                    .map_err(|e| format!("IPersistFile::Save failed: {e}"))?;
+                    .map_err(|e| format!("Saving shortcut '{}' failed: {e}", lnk_path.display()))?;
             }
             Ok(())
         })();
-
         if need_uninit {
             unsafe { CoUninitialize() };
         }
@@ -331,7 +523,7 @@ mod win_setup {
         let bytes = unsafe { std::slice::from_raw_parts(vw.as_ptr().cast::<u8>(), vw.len() * 2) };
         unsafe { RegSetValueExW(hkey, PCWSTR(nw.as_ptr()), Some(0), REG_SZ, Some(bytes)) }
             .ok()
-            .map_err(|e| format!("RegSetValueExW({name}) failed: {e}"))
+            .map_err(|e| format!("Registry write '{name}' failed: {e}"))
     }
 
     fn set_reg_dword(
@@ -343,7 +535,7 @@ mod win_setup {
         let bytes = value.to_le_bytes();
         unsafe { RegSetValueExW(hkey, PCWSTR(nw.as_ptr()), Some(0), REG_DWORD, Some(&bytes)) }
             .ok()
-            .map_err(|e| format!("RegSetValueExW({name}) failed: {e}"))
+            .map_err(|e| format!("Registry write '{name}' failed: {e}"))
     }
 
     fn set_autostart(enable: bool, exe_path: &Path) -> Result<(), String> {
@@ -359,7 +551,7 @@ mod win_setup {
             )
         }
         .ok()
-        .map_err(|e| format!("RegOpenKeyExW(Run) failed: {e}"))?;
+        .map_err(|e| format!("Opening autostart registry key failed: {e}"))?;
         let res = if enable {
             set_reg_sz(hkey, RUN_VALUE, &format!("\"{}\"", exe_path.display()))
         } else {
@@ -368,7 +560,7 @@ mod win_setup {
             if r.is_ok() || r.0 == 2 {
                 Ok(())
             } else {
-                Err(format!("RegDeleteValueW(Run) failed: {r:?}"))
+                Err(format!("Removing autostart registry value failed: {r:?}"))
             }
         };
         let _ = unsafe { RegCloseKey(hkey) };
@@ -397,7 +589,7 @@ mod win_setup {
             )
         }
         .ok()
-        .map_err(|e| format!("RegCreateKeyExW(Uninstall) failed: {e}"))?;
+        .map_err(|e| format!("Registering in Installed Apps failed: {e}"))?;
         let res = (|| {
             set_reg_sz(hkey, "DisplayName", APP_NAME)?;
             set_reg_sz(hkey, "DisplayVersion", APP_VERSION)?;
@@ -448,45 +640,64 @@ mod win_setup {
     where
         F: FnMut(u32, &str),
     {
+        log_setup(&format!(
+            "Start install v{APP_VERSION}: dir='{}' portable={}",
+            opts.install_dir.display(),
+            opts.portable
+        ));
+        validate_install_dir(&opts.install_dir)?;
+        check_free_disk_space(&opts.install_dir)?;
+
         let current_exe =
-            std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
-        let overlay = read_embedded_overlay(&current_exe);
+            std::env::current_exe().map_err(|e| format!("Cannot resolve installer path: {e}"))?;
+        let overlay = match read_embedded_overlay(&current_exe) {
+            OverlayState::Valid(ov) => Some(ov),
+            OverlayState::Corrupt(msg) => {
+                log_setup(&format!("CORRUPT OVERLAY: {msg}"));
+                return Err(msg);
+            }
+            OverlayState::Absent => None,
+        };
 
         if overlay.is_none() && !opts.source_dir.join("edgetap.exe").is_file() {
-            return Err(format!(
-                "Could not find embedded payload or edgetap.exe next to Setup.exe ({}).\n\nDownload EdgeTap-Setup.exe or extract the entire ZIP first.",
+            let msg = format!(
+                "No embedded payload or edgetap.exe was found next to Setup.exe ('{}').\r\nPlease download EdgeTap-Setup.exe directly or extract the full ZIP archive.",
                 opts.source_dir.display()
-            ));
+            );
+            log_setup(&msg);
+            return Err(msg);
         }
 
-        on_progress(5, "Stopping running instance if active...");
+        on_progress(5, "Checking for running EdgeTap instance...");
         stop_running_edgetap();
 
         fs::create_dir_all(&opts.install_dir)
-            .map_err(|e| format!("Failed to create install folder: {e}"))?;
+            .map_err(|e| format_io_err("creating install folder", &opts.install_dir, &e))?;
 
         let mut total_bytes: u64 = 0;
+        let mut warnings: Vec<String> = Vec::new();
 
         if let Some(ov) = &overlay {
-            let mut f =
-                File::open(&current_exe).map_err(|e| format!("open installer failed: {e}"))?;
+            let mut f = File::open(&current_exe)
+                .map_err(|e| format_io_err("reading installer payload", &current_exe, &e))?;
             let count = ov.entries.len().max(1);
             for (idx, entry) in ov.entries.iter().enumerate() {
-                let pct = 10 + ((idx as u32 * 65) / count as u32);
+                let pct = 10 + ((idx as u32 * 64) / count as u32);
                 on_progress(pct, &format!("Extracting {}...", entry.rel_path));
                 let dest = opts.install_dir.join(entry.rel_path.replace('/', "\\"));
                 if let Some(parent) = dest.parent() {
                     fs::create_dir_all(parent)
-                        .map_err(|e| format!("mkdir failed for {}: {e}", parent.display()))?;
+                        .map_err(|e| format_io_err("creating subfolder", parent, &e))?;
                 }
                 f.seek(SeekFrom::Start(entry.offset))
-                    .map_err(|e| format!("seek failed: {e}"))?;
+                    .map_err(|e| format!("Failed seeking payload for '{}': {e}", entry.rel_path))?;
                 let mut limited = (&mut f).take(entry.len);
-                let mut out = File::create(&dest)
-                    .map_err(|e| format!("create {} failed: {e}", dest.display()))?;
+                let mut out =
+                    File::create(&dest).map_err(|e| format_io_err("creating file", &dest, &e))?;
                 let written = std::io::copy(&mut limited, &mut out)
-                    .map_err(|e| format!("write {} failed: {e}", dest.display()))?;
-                out.flush().map_err(|e| format!("flush failed: {e}"))?;
+                    .map_err(|e| format_io_err("writing file", &dest, &e))?;
+                out.flush()
+                    .map_err(|e| format_io_err("flushing file", &dest, &e))?;
                 total_bytes = total_bytes.saturating_add(written);
             }
         } else {
@@ -500,27 +711,32 @@ mod win_setup {
                 "checksums.txt",
             ];
             for (idx, fname) in files.iter().enumerate() {
-                let pct = 10 + ((idx as u32 * 55) / files.len() as u32);
+                let pct = 10 + ((idx as u32 * 56) / files.len() as u32);
                 let from = opts.source_dir.join(fname);
                 if from.is_file() {
                     on_progress(pct, &format!("Copying {fname}..."));
                     let to = opts.install_dir.join(fname);
                     total_bytes = total_bytes.saturating_add(
-                        fs::copy(&from, &to).map_err(|e| format!("Failed to copy {fname}: {e}"))?,
+                        fs::copy(&from, &to).map_err(|e| format_io_err("copying", &to, &e))?,
                     );
                 }
             }
             let src_docs = opts.source_dir.join("docs");
             if src_docs.is_dir() {
                 let dst_docs = opts.install_dir.join("docs");
-                let _ = fs::create_dir_all(&dst_docs);
-                if let Ok(entries) = fs::read_dir(&src_docs) {
+                if let Err(e) = fs::create_dir_all(&dst_docs) {
+                    warnings.push(format!("Could not create docs folder: {e}"));
+                } else if let Ok(entries) = fs::read_dir(&src_docs) {
                     for entry in entries.flatten() {
                         let p = entry.path();
                         if p.is_file() {
                             if let Some(name) = p.file_name() {
-                                if let Ok(n) = fs::copy(&p, dst_docs.join(name)) {
-                                    total_bytes = total_bytes.saturating_add(n);
+                                match fs::copy(&p, dst_docs.join(name)) {
+                                    Ok(n) => total_bytes = total_bytes.saturating_add(n),
+                                    Err(e) => warnings.push(format!(
+                                        "Skipped doc '{}': {e}",
+                                        name.to_string_lossy()
+                                    )),
                                 }
                             }
                         }
@@ -529,10 +745,9 @@ mod win_setup {
             }
         }
 
-        // Write clean stub Uninstall.exe (WITHOUT payload overlay) for Standard install.
         let uninstall_exe = opts.install_dir.join("Uninstall.exe");
         if !opts.portable && current_exe != uninstall_exe {
-            on_progress(78, "Creating uninstaller...");
+            on_progress(78, "Installing native uninstaller...");
             let stub_len = overlay.as_ref().map(|o| o.payload_offset);
             total_bytes = total_bytes.saturating_add(copy_clean_stub(
                 &current_exe,
@@ -541,11 +756,10 @@ mod win_setup {
             )?);
         }
 
-        // Write procedural EdgeTap icon for shortcuts & Installed Apps.
         let icon_path = opts.install_dir.join("edgetap.ico");
         let ico_bytes = build_ico_bytes();
         fs::write(&icon_path, &ico_bytes)
-            .map_err(|e| format!("Failed to write edgetap.ico: {e}"))?;
+            .map_err(|e| format_io_err("writing edgetap.ico", &icon_path, &e))?;
         total_bytes = total_bytes.saturating_add(ico_bytes.len() as u64);
 
         let installed_exe = opts.install_dir.join("edgetap.exe");
@@ -563,41 +777,48 @@ mod win_setup {
         if !opts.portable {
             if opts.desktop_shortcut {
                 on_progress(84, "Creating Desktop shortcut...");
-                if let Some(desk) = desktop_dir(opts.desktop_dir_override.as_deref()) {
-                    let lnk = desk.join("EdgeTap.lnk");
-                    create_shortcut(
-                        &lnk,
-                        &installed_exe,
-                        &opts.install_dir,
-                        &icon_path,
-                        "EdgeTap — Touchpad Edge Customizer",
-                    )?;
-                    summary.push(format!("Desktop shortcut: {}", lnk.display()));
+                match desktop_dir(opts.desktop_dir_override.as_deref()) {
+                    Some(desk) => {
+                        let lnk = desk.join("EdgeTap.lnk");
+                        create_shortcut(
+                            &lnk,
+                            &installed_exe,
+                            &opts.install_dir,
+                            &icon_path,
+                            "EdgeTap — Touchpad Edge Customizer",
+                        )?;
+                        summary.push(format!("Desktop shortcut: {}", lnk.display()));
+                    }
+                    None => warnings.push("Desktop folder path could not be resolved.".to_string()),
                 }
             }
 
             if opts.start_menu_shortcut {
                 on_progress(88, "Creating Start Menu shortcuts...");
-                if let Some(progs) = start_menu_programs_dir(opts.programs_dir_override.as_deref())
-                {
-                    let folder = progs.join("EdgeTap");
-                    let app_lnk = folder.join("EdgeTap.lnk");
-                    create_shortcut(
-                        &app_lnk,
-                        &installed_exe,
-                        &opts.install_dir,
-                        &icon_path,
-                        "EdgeTap — Touchpad Edge Customizer",
-                    )?;
-                    let un_lnk = folder.join("Uninstall EdgeTap.lnk");
-                    create_shortcut(
-                        &un_lnk,
-                        &uninstall_exe,
-                        &opts.install_dir,
-                        &icon_path,
-                        "Uninstall EdgeTap",
-                    )?;
-                    summary.push(format!("Start Menu shortcuts: {}", folder.display()));
+                match start_menu_programs_dir(opts.programs_dir_override.as_deref()) {
+                    Some(progs) => {
+                        let folder = progs.join("EdgeTap");
+                        let app_lnk = folder.join("EdgeTap.lnk");
+                        create_shortcut(
+                            &app_lnk,
+                            &installed_exe,
+                            &opts.install_dir,
+                            &icon_path,
+                            "EdgeTap — Touchpad Edge Customizer",
+                        )?;
+                        let un_lnk = folder.join("Uninstall EdgeTap.lnk");
+                        create_shortcut(
+                            &un_lnk,
+                            &uninstall_exe,
+                            &opts.install_dir,
+                            &icon_path,
+                            "Uninstall EdgeTap",
+                        )?;
+                        summary.push(format!("Start Menu shortcuts: {}", folder.display()));
+                    }
+                    None => {
+                        warnings.push("Start Menu folder path could not be resolved.".to_string())
+                    }
                 }
             }
 
@@ -605,8 +826,8 @@ mod win_setup {
                 on_progress(92, "Enabling Start with Windows...");
                 set_autostart(true, &installed_exe)?;
                 summary.push("Autostart enabled (HKCU\\...\\Run\\EdgeTap)".to_string());
-            } else {
-                let _ = set_autostart(false, &installed_exe);
+            } else if let Err(e) = set_autostart(false, &installed_exe) {
+                warnings.push(format!("Could not clear previous autostart entry: {e}"));
             }
 
             if opts.register_app {
@@ -627,17 +848,37 @@ mod win_setup {
                 cmd.arg("--config")
                     .arg(opts.install_dir.join("config.toml"));
             }
-            let _ = cmd.spawn();
-            summary.push("Launched EdgeTap".to_string());
+            match cmd.spawn() {
+                Ok(_) => summary.push("Launched EdgeTap (look for the tray icon).".to_string()),
+                Err(e) => warnings.push(format!("Installed OK, but auto-launch failed: {e}")),
+            }
+        }
+
+        if !warnings.is_empty() {
+            summary.push(String::new());
+            summary.push("Warnings:".to_string());
+            for w in &warnings {
+                summary.push(format!("  - {w}"));
+                log_setup(&format!("WARN: {w}"));
+            }
         }
 
         on_progress(100, "Complete.");
-        Ok(summary.join("\r\n"))
+        let out = summary.join("\r\n");
+        log_setup(&format!("Install succeeded: {out}"));
+        Ok(out)
     }
 
     pub fn perform_uninstall(opts: &UninstallOptions) -> Result<String, String> {
+        log_setup(&format!(
+            "Start uninstall: dir='{}' delete_settings={}",
+            opts.install_dir.display(),
+            opts.delete_settings
+        ));
         stop_running_edgetap();
-        let _ = set_autostart(false, &opts.install_dir.join("edgetap.exe"));
+        if let Err(e) = set_autostart(false, &opts.install_dir.join("edgetap.exe")) {
+            log_setup(&format!("WARN uninstall autostart: {e}"));
+        }
         unregister_installed_app();
 
         if let Some(desk) = desktop_dir(opts.desktop_dir_override.as_deref()) {
@@ -671,12 +912,15 @@ mod win_setup {
                         "-Command",
                         &script,
                     ])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .spawn();
             } else {
-                let _ = fs::remove_dir_all(&opts.install_dir);
+                fs::remove_dir_all(&opts.install_dir)
+                    .map_err(|e| format_io_err("removing install folder", &opts.install_dir, &e))?;
             }
         }
 
+        log_setup("Uninstall completed.");
         Ok("EdgeTap has been uninstalled cleanly.".to_string())
     }
 
@@ -721,11 +965,11 @@ mod win_setup {
         icon
     }
 
-    fn create_font(height: i32, weight: i32) -> HFONT {
+    fn create_font(height_96: i32, dpi: u32, weight: i32) -> HFONT {
         let face = wide("Segoe UI");
         unsafe {
             CreateFontW(
-                height,
+                scale_dpi(height_96, dpi),
                 0,
                 0,
                 0,
@@ -736,7 +980,7 @@ mod win_setup {
                 FONT_CHARSET(0),
                 FONT_OUTPUT_PRECISION(0),
                 FONT_CLIP_PRECISION(0),
-                FONT_QUALITY(0),
+                FONT_QUALITY(5), // CLEARTYPE_QUALITY
                 0,
                 PCWSTR(face.as_ptr()),
             )
@@ -746,6 +990,7 @@ mod win_setup {
     #[allow(clippy::too_many_arguments)]
     fn make_ctrl(
         parent: HWND,
+        dpi: u32,
         class: &str,
         text: &str,
         style: u32,
@@ -765,10 +1010,10 @@ mod win_setup {
                 PCWSTR(cls.as_ptr()),
                 PCWSTR(txt.as_ptr()),
                 WINDOW_STYLE(style),
-                x,
-                y,
-                w,
-                h,
+                scale_dpi(x, dpi),
+                scale_dpi(y, dpi),
+                scale_dpi(w, dpi),
+                scale_dpi(h, dpi),
                 Some(parent),
                 Some(HMENU(id as *mut c_void)),
                 hinst.map(Into::into),
@@ -813,7 +1058,7 @@ mod win_setup {
     }
 
     fn browse_folder(owner: HWND) -> Option<PathBuf> {
-        let title = wide("Choose folder for EdgeTap:");
+        let title = wide("Choose destination folder for EdgeTap:");
         let bi = BROWSEINFOW {
             hwndOwner: owner,
             lpszTitle: PCWSTR(title.as_ptr()),
@@ -849,11 +1094,21 @@ mod win_setup {
         } else {
             MB_OK | MB_ICONINFORMATION
         };
-        let _ = unsafe { MessageBoxW(Some(owner), PCWSTR(b.as_ptr()), PCWSTR(t.as_ptr()), flags) };
+        let _ = unsafe {
+            MessageBoxW(
+                if owner.0.is_null() { None } else { Some(owner) },
+                PCWSTR(b.as_ptr()),
+                PCWSTR(t.as_ptr()),
+                flags,
+            )
+        };
     }
 
     struct SetupUi {
+        dpi: u32,
         source_dir: PathBuf,
+        installing: bool,
+        status_is_err: bool,
         rad_portable: HWND,
         ed_dir: HWND,
         chk_desktop: HWND,
@@ -864,11 +1119,21 @@ mod win_setup {
         progress: HWND,
         status: HWND,
         btn_install: HWND,
+        btn_cancel: HWND,
+        btn_browse: HWND,
+        header_sub: HWND,
+        br_header: HBRUSH,
+        br_body: HBRUSH,
+        br_footer: HBRUSH,
     }
 
     struct UninstallUi {
+        dpi: u32,
         install_dir: PathBuf,
         chk_delete_settings: HWND,
+        br_header: HBRUSH,
+        br_body: HBRUSH,
+        br_footer: HBRUSH,
     }
 
     thread_local! {
@@ -878,12 +1143,21 @@ mod win_setup {
 
     fn setup_class_name() -> &'static [u16] {
         static N: OnceLock<Vec<u16>> = OnceLock::new();
-        N.get_or_init(|| "EdgeTapSetupWizardV4\0".encode_utf16().collect())
+        N.get_or_init(|| "EdgeTapSetupWizardV5\0".encode_utf16().collect())
     }
 
     fn uninstall_class_name() -> &'static [u16] {
         static N: OnceLock<Vec<u16>> = OnceLock::new();
-        N.get_or_init(|| "EdgeTapUninstallWizardV4\0".encode_utf16().collect())
+        N.get_or_init(|| "EdgeTapUninstallWizardV5\0".encode_utf16().collect())
+    }
+
+    fn set_status(ui: &mut SetupUi, text: &str, is_err: bool) {
+        ui.status_is_err = is_err;
+        let w = wide(text);
+        unsafe {
+            let _ = SetWindowTextW(ui.status, PCWSTR(w.as_ptr()));
+            let _ = InvalidateRect(Some(ui.status), None, true);
+        }
     }
 
     fn sync_mode_checkboxes(ui: &SetupUi) {
@@ -898,6 +1172,58 @@ mod win_setup {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn paint_card_chrome(
+        hdc: HDC,
+        client: &RECT,
+        dpi: u32,
+        hdr_h_96: i32,
+        ftr_y_96: i32,
+        br_header: HBRUSH,
+        br_body: HBRUSH,
+        br_footer: HBRUSH,
+    ) {
+        let hdr_h = scale_dpi(hdr_h_96, dpi);
+        let acc_h = scale_dpi(3, dpi);
+        let ftr_y = scale_dpi(ftr_y_96, dpi);
+        unsafe {
+            FillRect(hdc, client, br_body);
+            let hdr_rc = RECT {
+                left: 0,
+                top: 0,
+                right: client.right,
+                bottom: hdr_h,
+            };
+            FillRect(hdc, &hdr_rc, br_header);
+            let br_acc = CreateSolidBrush(COL_ACCENT_TEAL);
+            let acc_rc = RECT {
+                left: 0,
+                top: hdr_h,
+                right: client.right,
+                bottom: hdr_h + acc_h,
+            };
+            FillRect(hdc, &acc_rc, br_acc);
+            let _ = DeleteObject(HGDIOBJ(br_acc.0));
+
+            let ftr_rc = RECT {
+                left: 0,
+                top: ftr_y,
+                right: client.right,
+                bottom: client.bottom,
+            };
+            FillRect(hdc, &ftr_rc, br_footer);
+            let br_div = CreateSolidBrush(COL_DIVIDER);
+            let div_rc = RECT {
+                left: 0,
+                top: ftr_y,
+                right: client.right,
+                bottom: ftr_y + scale_dpi(1, dpi).max(1),
+            };
+            FillRect(hdc, &div_rc, br_div);
+            let _ = DeleteObject(HGDIOBJ(br_div.0));
+        }
+    }
+
     unsafe extern "system" fn setup_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -905,6 +1231,138 @@ mod win_setup {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+                let mut client = RECT::default();
+                let _ = unsafe { GetClientRect(hwnd, &mut client) };
+                SETUP_UI.with(|c| {
+                    if let Some(ui) = c.borrow().as_ref() {
+                        paint_card_chrome(
+                            hdc,
+                            &client,
+                            ui.dpi,
+                            72,
+                            416,
+                            ui.br_header,
+                            ui.br_body,
+                            ui.br_footer,
+                        );
+                    }
+                });
+                let _ = unsafe { EndPaint(hwnd, &ps) };
+                LRESULT(0)
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+                let hdc = HDC(wparam.0 as *mut c_void);
+                let ctrl = HWND(lparam.0 as *mut c_void);
+                let brush = SETUP_UI.with(|c| {
+                    let b = c.borrow();
+                    let Some(ui) = b.as_ref() else {
+                        return HBRUSH::default();
+                    };
+                    let mut rc = RECT::default();
+                    let _ = unsafe { GetWindowRect(ctrl, &mut rc) };
+                    let mut pt = POINT {
+                        x: rc.left,
+                        y: rc.top,
+                    };
+                    let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+                    let hdr_h = scale_dpi(72, ui.dpi);
+                    if pt.y < hdr_h {
+                        unsafe {
+                            SetBkColor(hdc, COL_HEADER_BG);
+                            SetTextColor(
+                                hdc,
+                                if ctrl == ui.header_sub {
+                                    COL_TEXT_TEAL_LIGHT
+                                } else {
+                                    COL_TEXT_LIGHT
+                                },
+                            );
+                        }
+                        ui.br_header
+                    } else if ctrl == ui.status {
+                        unsafe {
+                            SetBkColor(hdc, COL_BODY_BG);
+                            SetTextColor(
+                                hdc,
+                                if ui.status_is_err {
+                                    COL_STATUS_ERR
+                                } else {
+                                    COL_STATUS_OK
+                                },
+                            );
+                        }
+                        ui.br_body
+                    } else {
+                        unsafe {
+                            SetBkColor(hdc, COL_BODY_BG);
+                            SetTextColor(hdc, COL_TEXT_DARK);
+                        }
+                        ui.br_body
+                    }
+                });
+                LRESULT(brush.0 as isize)
+            }
+            WM_SETUP_PROGRESS => {
+                let pct = wparam.0.min(100);
+                let text = SHARED_PROGRESS_MSG
+                    .get()
+                    .and_then(|m| m.lock().ok().map(|s| s.clone()))
+                    .unwrap_or_default();
+                SETUP_UI.with(|c| {
+                    if let Some(ui) = c.borrow_mut().as_mut() {
+                        unsafe {
+                            SendMessageW(
+                                ui.progress,
+                                PBM_SETPOS,
+                                Some(WPARAM(pct)),
+                                Some(LPARAM(0)),
+                            );
+                        }
+                        set_status(ui, &text, false);
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_SETUP_DONE => {
+                let res = SHARED_DONE_RESULT
+                    .get()
+                    .and_then(|m| m.lock().ok().and_then(|mut o| o.take()));
+                SETUP_UI.with(|c| {
+                    if let Some(ui) = c.borrow_mut().as_mut() {
+                        ui.installing = false;
+                        unsafe {
+                            let _ = EnableWindow(ui.btn_install, true);
+                            let _ = EnableWindow(ui.btn_cancel, true);
+                            let _ = EnableWindow(ui.btn_browse, true);
+                        }
+                    }
+                });
+                match res {
+                    Some(Ok(summary)) => {
+                        msg_box(
+                            hwnd,
+                            "EdgeTap Setup Complete",
+                            &format!("EdgeTap v{APP_VERSION} is ready!\r\n\r\n{summary}"),
+                            false,
+                        );
+                        let _ = unsafe { DestroyWindow(hwnd) };
+                    }
+                    Some(Err(err)) => {
+                        SETUP_UI.with(|c| {
+                            if let Some(ui) = c.borrow_mut().as_mut() {
+                                set_status(ui, "Setup failed. See details in dialog.", true);
+                            }
+                        });
+                        msg_box(hwnd, "EdgeTap Setup Error", &err, true);
+                    }
+                    None => {}
+                }
+                LRESULT(0)
+            }
             WM_COMMAND => {
                 let id = wparam.0 & 0xFFFF;
                 match id {
@@ -927,82 +1385,99 @@ mod win_setup {
                         }
                     }
                     ID_BTN_INSTALL => {
-                        let opts_and_ui = SETUP_UI.with(|c| {
-                            c.borrow().as_ref().map(|ui| {
-                                (
-                                    InstallOptions {
-                                        source_dir: ui.source_dir.clone(),
-                                        install_dir: PathBuf::from(get_text(ui.ed_dir).trim()),
-                                        portable: is_checked(ui.rad_portable),
-                                        desktop_shortcut: is_checked(ui.chk_desktop),
-                                        start_menu_shortcut: is_checked(ui.chk_start_menu),
-                                        autostart: is_checked(ui.chk_autostart),
-                                        register_app: is_checked(ui.chk_apps_list),
-                                        launch_after: is_checked(ui.chk_launch),
-                                        desktop_dir_override: None,
-                                        programs_dir_override: None,
-                                    },
-                                    ui.progress,
-                                    ui.status,
-                                    ui.btn_install,
-                                )
-                            })
+                        let maybe_opts = SETUP_UI.with(|c| {
+                            let mut b = c.borrow_mut();
+                            let ui = b.as_mut()?;
+                            if ui.installing {
+                                return None;
+                            }
+                            let opts = InstallOptions {
+                                source_dir: ui.source_dir.clone(),
+                                install_dir: PathBuf::from(get_text(ui.ed_dir).trim()),
+                                portable: is_checked(ui.rad_portable),
+                                desktop_shortcut: is_checked(ui.chk_desktop),
+                                start_menu_shortcut: is_checked(ui.chk_start_menu),
+                                autostart: is_checked(ui.chk_autostart),
+                                register_app: is_checked(ui.chk_apps_list),
+                                launch_after: is_checked(ui.chk_launch),
+                                desktop_dir_override: None,
+                                programs_dir_override: None,
+                            };
+                            if let Err(err) = validate_install_dir(&opts.install_dir) {
+                                set_status(ui, &err, true);
+                                return None;
+                            }
+                            ui.installing = true;
+                            unsafe {
+                                let _ = EnableWindow(ui.btn_install, false);
+                                let _ = EnableWindow(ui.btn_cancel, false);
+                                let _ = EnableWindow(ui.btn_browse, false);
+                            }
+                            set_status(ui, "Starting setup...", false);
+                            Some(opts)
                         });
-                        if let Some((opts, progress, status, btn_install)) = opts_and_ui {
-                            if opts.install_dir.as_os_str().is_empty() {
-                                msg_box(
-                                    hwnd,
-                                    "EdgeTap Setup",
-                                    "Please choose a target folder.",
-                                    true,
-                                );
-                                return LRESULT(0);
-                            }
-                            let _ = unsafe { EnableWindow(btn_install, false) };
-                            let res = perform_install(&opts, |pct, msg_txt| {
-                                let w = wide(msg_txt);
-                                unsafe {
-                                    SendMessageW(
-                                        progress,
-                                        PBM_SETPOS,
-                                        Some(WPARAM(pct as usize)),
-                                        Some(LPARAM(0)),
-                                    );
-                                    let _ = SetWindowTextW(status, PCWSTR(w.as_ptr()));
-                                }
-                            });
-                            match res {
-                                Ok(summary) => {
-                                    msg_box(
-                                        hwnd,
-                                        "EdgeTap Setup Complete",
-                                        &format!(
-                                            "EdgeTap v{APP_VERSION} setup finished!\r\n\r\n{summary}"
-                                        ),
-                                        false,
-                                    );
-                                    let _ = unsafe { DestroyWindow(hwnd) };
-                                }
-                                Err(e) => {
-                                    let w = wide("Setup failed. See error message.");
-                                    unsafe {
-                                        let _ = SetWindowTextW(status, PCWSTR(w.as_ptr()));
-                                        let _ = EnableWindow(btn_install, true);
+                        if let Some(opts) = maybe_opts {
+                            let hwnd_raw = hwnd.0 as usize;
+                            let _ = SHARED_PROGRESS_MSG.get_or_init(|| Mutex::new(String::new()));
+                            let _ = SHARED_DONE_RESULT.get_or_init(|| Mutex::new(None));
+                            thread::spawn(move || {
+                                let target_hwnd = HWND(hwnd_raw as *mut c_void);
+                                let res = perform_install(&opts, |pct, msg_txt| {
+                                    if let Some(m) = SHARED_PROGRESS_MSG.get() {
+                                        if let Ok(mut g) = m.lock() {
+                                            *g = msg_txt.to_string();
+                                        }
                                     }
-                                    msg_box(hwnd, "EdgeTap Setup Error", &e, true);
+                                    let _ = unsafe {
+                                        PostMessageW(
+                                            Some(target_hwnd),
+                                            WM_SETUP_PROGRESS,
+                                            WPARAM(pct as usize),
+                                            LPARAM(0),
+                                        )
+                                    };
+                                });
+                                if let Some(m) = SHARED_DONE_RESULT.get() {
+                                    if let Ok(mut g) = m.lock() {
+                                        *g = Some(res);
+                                    }
                                 }
-                            }
+                                let _ = unsafe {
+                                    PostMessageW(
+                                        Some(target_hwnd),
+                                        WM_SETUP_DONE,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    )
+                                };
+                            });
                         }
                     }
                     ID_BTN_CANCEL => {
-                        let _ = unsafe { DestroyWindow(hwnd) };
+                        let busy =
+                            SETUP_UI.with(|c| c.borrow().as_ref().is_some_and(|u| u.installing));
+                        if !busy {
+                            let _ = unsafe { DestroyWindow(hwnd) };
+                        }
                     }
                     _ => {}
                 }
                 LRESULT(0)
             }
             WM_CLOSE => {
-                let _ = unsafe { DestroyWindow(hwnd) };
+                let busy = SETUP_UI.with(|c| c.borrow().as_ref().is_some_and(|u| u.installing));
+                if busy {
+                    let _ = unsafe {
+                        MessageBoxW(
+                            Some(hwnd),
+                            PCWSTR(wide("Please wait until setup finishes.").as_ptr()),
+                            PCWSTR(wide("EdgeTap Setup").as_ptr()),
+                            MB_OK | MB_ICONWARNING,
+                        )
+                    };
+                } else {
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                }
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -1020,6 +1495,60 @@ mod win_setup {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+                let mut client = RECT::default();
+                let _ = unsafe { GetClientRect(hwnd, &mut client) };
+                UNINSTALL_UI.with(|c| {
+                    if let Some(ui) = c.borrow().as_ref() {
+                        paint_card_chrome(
+                            hdc,
+                            &client,
+                            ui.dpi,
+                            64,
+                            166,
+                            ui.br_header,
+                            ui.br_body,
+                            ui.br_footer,
+                        );
+                    }
+                });
+                let _ = unsafe { EndPaint(hwnd, &ps) };
+                LRESULT(0)
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+                let hdc = HDC(wparam.0 as *mut c_void);
+                let ctrl = HWND(lparam.0 as *mut c_void);
+                let brush = UNINSTALL_UI.with(|c| {
+                    let b = c.borrow();
+                    let Some(ui) = b.as_ref() else {
+                        return HBRUSH::default();
+                    };
+                    let mut rc = RECT::default();
+                    let _ = unsafe { GetWindowRect(ctrl, &mut rc) };
+                    let mut pt = POINT {
+                        x: rc.left,
+                        y: rc.top,
+                    };
+                    let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+                    if pt.y < scale_dpi(64, ui.dpi) {
+                        unsafe {
+                            SetBkColor(hdc, COL_HEADER_BG);
+                            SetTextColor(hdc, COL_TEXT_LIGHT);
+                        }
+                        ui.br_header
+                    } else {
+                        unsafe {
+                            SetBkColor(hdc, COL_BODY_BG);
+                            SetTextColor(hdc, COL_TEXT_DARK);
+                        }
+                        ui.br_body
+                    }
+                });
+                LRESULT(brush.0 as isize)
+            }
             WM_COMMAND => {
                 let id = wparam.0 & 0xFFFF;
                 match id {
@@ -1062,7 +1591,18 @@ mod win_setup {
         }
     }
 
+    fn init_win11_ui() {
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS,
+        };
+        let _ = unsafe { InitCommonControlsEx(&icc) };
+    }
+
     pub fn run_setup_gui(source_dir: PathBuf) -> Result<(), String> {
+        init_win11_ui();
         let hinst =
             unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let cname = PCWSTR(setup_class_name().as_ptr());
@@ -1076,6 +1616,10 @@ mod win_setup {
         };
         unsafe { RegisterClassW(&wc) };
 
+        let win_w = 532i32;
+        let win_h = 508i32;
+        let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
         let title = wide(&format!("EdgeTap v{APP_VERSION} Setup"));
         let hwnd = unsafe {
             CreateWindowExW(
@@ -1083,10 +1627,10 @@ mod win_setup {
                 cname,
                 PCWSTR(title.as_ptr()),
                 WS_CAPTION | WS_SYSMENU,
-                260,
-                140,
-                512,
-                478,
+                ((scr_w - win_w) / 2).max(20),
+                ((scr_h - win_h) / 2).max(20),
+                win_w,
+                win_h,
                 None,
                 None,
                 Some(hinst.into()),
@@ -1094,6 +1638,24 @@ mod win_setup {
             )
         }
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
+
+        enable_dark_caption(hwnd);
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        if dpi != 96 {
+            let sw = scale_dpi(win_w, dpi);
+            let sh = scale_dpi(win_h, dpi);
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    ((scr_w - sw) / 2).max(16),
+                    ((scr_h - sh) / 2).max(16),
+                    sw,
+                    sh,
+                    Default::default(),
+                )
+            };
+        }
 
         if !icon.is_invalid() {
             unsafe {
@@ -1112,12 +1674,28 @@ mod win_setup {
             }
         }
 
-        let f_title = create_font(-20, FW_SEMIBOLD.0 as i32);
-        let f_bold = create_font(-14, FW_SEMIBOLD.0 as i32);
-        let f_reg = create_font(-14, FW_NORMAL.0 as i32);
+        let f_title = create_font(-22, dpi, FW_BOLD.0 as i32);
+        let f_bold = create_font(-13, dpi, FW_SEMIBOLD.0 as i32);
+        let f_reg = create_font(-13, dpi, FW_NORMAL.0 as i32);
+        let f_small = create_font(-12, dpi, FW_NORMAL.0 as i32);
+        let br_header = unsafe { CreateSolidBrush(COL_HEADER_BG) };
+        let br_body = unsafe { CreateSolidBrush(COL_BODY_BG) };
+        let br_footer = unsafe { CreateSolidBrush(COL_FOOTER_BG) };
         let base = (WS_CHILD | WS_VISIBLE).0;
 
-        let pic = make_ctrl(hwnd, "STATIC", "", base | SS_ICON, 20, 18, 32, 32, 0, f_reg);
+        let pic = make_ctrl(
+            hwnd,
+            dpi,
+            "STATIC",
+            "",
+            base | SS_ICON,
+            22,
+            20,
+            32,
+            32,
+            0,
+            f_reg,
+        );
         if !icon.is_invalid() {
             unsafe {
                 SendMessageW(
@@ -1128,64 +1706,68 @@ mod win_setup {
                 );
             }
         }
-
         make_ctrl(
             hwnd,
+            dpi,
             "STATIC",
-            &format!("EdgeTap v{APP_VERSION} Setup"),
+            &format!("EdgeTap v{APP_VERSION}"),
             base,
-            64,
-            15,
-            410,
+            66,
+            14,
+            400,
             26,
             0,
             f_title,
         );
-        make_ctrl(
+        let header_sub = make_ctrl(
             hwnd,
+            dpi,
             "STATIC",
-            "Ultra-light Windows 11 touchpad customizer — no admin, no WebView.",
+            "Windows 11 Touchpad Edge Customizer  |  ~5 MB RAM  |  No admin required",
             base,
-            64,
+            66,
             42,
-            420,
-            20,
+            435,
+            18,
             0,
-            f_reg,
+            f_small,
         );
 
         make_ctrl(
             hwnd,
+            dpi,
             "STATIC",
-            "Installation type:",
+            "INSTALLATION TYPE",
             base,
-            20,
-            78,
-            200,
-            20,
+            24,
+            90,
+            240,
+            18,
             0,
             f_bold,
         );
         let rad_standard = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Standard installation (Installed Apps, Start Menu & uninstaller)",
             base | WS_GROUP.0 | WS_TABSTOP.0 | BS_AUTORADIOBUTTON as u32,
-            24,
-            102,
-            455,
+            28,
+            112,
+            468,
             22,
             ID_RADIO_STANDARD,
             f_reg,
         );
         let rad_portable = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
-            "Portable installation (self-contained folder, no registry changes)",
+            "Portable installation (self-contained folder, zero registry changes)",
             base | WS_TABSTOP.0 | BS_AUTORADIOBUTTON as u32,
-            24,
-            126,
-            455,
+            28,
+            136,
+            468,
             22,
             ID_RADIO_PORTABLE,
             f_reg,
@@ -1194,100 +1776,108 @@ mod win_setup {
 
         make_ctrl(
             hwnd,
+            dpi,
             "STATIC",
-            "Destination folder:",
+            "DESTINATION FOLDER  (requires ~2 MB free)",
             base,
-            20,
-            158,
-            160,
-            20,
+            24,
+            170,
+            340,
+            18,
             0,
             f_bold,
         );
         let ed_dir = make_ctrl(
             hwnd,
+            dpi,
             "EDIT",
             &default_install_dir().to_string_lossy(),
             base | WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32,
-            20,
-            180,
-            366,
+            24,
+            192,
+            378,
             25,
             0,
             f_reg,
         );
-        make_ctrl(
+        let btn_browse = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Browse...",
             base | WS_TABSTOP.0,
-            394,
-            179,
-            82,
+            410,
+            191,
+            84,
             27,
             ID_BTN_BROWSE,
             f_reg,
         );
 
         make_ctrl(
-            hwnd, "STATIC", "Options:", base, 20, 218, 200, 20, 0, f_bold,
+            hwnd, dpi, "STATIC", "OPTIONS", base, 24, 230, 200, 18, 0, f_bold,
         );
         let chk_desktop = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Create Desktop shortcut",
             base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
-            24,
-            242,
-            440,
+            28,
+            252,
+            460,
             22,
             0,
             f_reg,
         );
         let chk_start_menu = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Create Start Menu shortcut (shows in Windows Apps search)",
             base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
-            24,
-            266,
-            440,
+            28,
+            276,
+            460,
             22,
             0,
             f_reg,
         );
         let chk_apps_list = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Register in Windows Installed Apps (Settings > Apps > Installed apps)",
             base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
-            24,
-            290,
-            450,
+            28,
+            300,
+            466,
             22,
             0,
             f_reg,
         );
         let chk_autostart = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Start EdgeTap automatically when I sign in to Windows",
             base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
-            24,
-            314,
-            440,
+            28,
+            324,
+            460,
             22,
             0,
             f_reg,
         );
         let chk_launch = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Launch EdgeTap immediately after setup finishes",
             base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
-            24,
-            338,
-            440,
+            28,
+            348,
+            460,
             22,
             0,
             f_reg,
@@ -1301,13 +1891,14 @@ mod win_setup {
 
         let progress = make_ctrl(
             hwnd,
+            dpi,
             "msctls_progress32",
             "",
             base,
-            20,
-            368,
-            456,
-            16,
+            24,
+            378,
+            470,
+            12,
             0,
             f_reg,
         );
@@ -1317,45 +1908,51 @@ mod win_setup {
 
         let status = make_ctrl(
             hwnd,
+            dpi,
             "STATIC",
             "Ready. Existing settings under %LOCALAPPDATA%\\EdgeTap are preserved.",
             base,
-            20,
-            390,
-            456,
-            20,
+            24,
+            394,
+            470,
+            18,
             0,
-            f_reg,
+            f_small,
         );
 
-        let btn_install = make_ctrl(
+        let btn_cancel = make_ctrl(
             hwnd,
-            "BUTTON",
-            "Install",
-            base | WS_TABSTOP.0,
-            286,
-            412,
-            94,
-            28,
-            ID_BTN_INSTALL,
-            f_bold,
-        );
-        make_ctrl(
-            hwnd,
+            dpi,
             "BUTTON",
             "Cancel",
             base | WS_TABSTOP.0,
-            388,
-            412,
+            302,
+            428,
             88,
-            28,
+            30,
             ID_BTN_CANCEL,
             f_reg,
+        );
+        let btn_install = make_ctrl(
+            hwnd,
+            dpi,
+            "BUTTON",
+            "Install",
+            base | WS_TABSTOP.0,
+            398,
+            428,
+            96,
+            30,
+            ID_BTN_INSTALL,
+            f_bold,
         );
 
         SETUP_UI.with(|c| {
             *c.borrow_mut() = Some(SetupUi {
+                dpi,
                 source_dir,
+                installing: false,
+                status_is_err: false,
                 rad_portable,
                 ed_dir,
                 chk_desktop,
@@ -1366,6 +1963,12 @@ mod win_setup {
                 progress,
                 status,
                 btn_install,
+                btn_cancel,
+                btn_browse,
+                header_sub,
+                br_header,
+                br_body,
+                br_footer,
             });
         });
 
@@ -1374,21 +1977,31 @@ mod win_setup {
 
         let mut msg = MSG::default();
         while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-            let _ = unsafe { TranslateMessage(&msg) };
-            unsafe { DispatchMessageW(&msg) };
+            if !unsafe { IsDialogMessageW(hwnd, &msg) }.as_bool() {
+                let _ = unsafe { TranslateMessage(&msg) };
+                unsafe { DispatchMessageW(&msg) };
+            }
         }
 
-        SETUP_UI.with(|c| *c.borrow_mut() = None);
+        SETUP_UI.with(|c| {
+            if let Some(ui) = c.borrow_mut().take() {
+                let _ = unsafe { DeleteObject(HGDIOBJ(ui.br_header.0)) };
+                let _ = unsafe { DeleteObject(HGDIOBJ(ui.br_body.0)) };
+                let _ = unsafe { DeleteObject(HGDIOBJ(ui.br_footer.0)) };
+            }
+        });
         if !icon.is_invalid() {
             let _ = unsafe { DestroyIcon(icon) };
         }
         let _ = unsafe { DeleteObject(HGDIOBJ(f_title.0)) };
         let _ = unsafe { DeleteObject(HGDIOBJ(f_bold.0)) };
         let _ = unsafe { DeleteObject(HGDIOBJ(f_reg.0)) };
+        let _ = unsafe { DeleteObject(HGDIOBJ(f_small.0)) };
         Ok(())
     }
 
     pub fn run_uninstall_gui(install_dir: PathBuf) -> Result<(), String> {
+        init_win11_ui();
         let hinst =
             unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let cname = PCWSTR(uninstall_class_name().as_ptr());
@@ -1402,6 +2015,10 @@ mod win_setup {
         };
         unsafe { RegisterClassW(&wc) };
 
+        let win_w = 468i32;
+        let win_h = 256i32;
+        let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
         let title = wide("Uninstall EdgeTap");
         let hwnd = unsafe {
             CreateWindowExW(
@@ -1409,10 +2026,10 @@ mod win_setup {
                 cname,
                 PCWSTR(title.as_ptr()),
                 WS_CAPTION | WS_SYSMENU,
-                300,
-                220,
-                440,
-                215,
+                ((scr_w - win_w) / 2).max(20),
+                ((scr_h - win_h) / 2).max(20),
+                win_w,
+                win_h,
                 None,
                 None,
                 Some(hinst.into()),
@@ -1421,78 +2038,132 @@ mod win_setup {
         }
         .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
-        let f_bold = create_font(-16, FW_SEMIBOLD.0 as i32);
-        let f_reg = create_font(-14, FW_NORMAL.0 as i32);
+        enable_dark_caption(hwnd);
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        if dpi != 96 {
+            let sw = scale_dpi(win_w, dpi);
+            let sh = scale_dpi(win_h, dpi);
+            let _ = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    None,
+                    ((scr_w - sw) / 2).max(16),
+                    ((scr_h - sh) / 2).max(16),
+                    sw,
+                    sh,
+                    Default::default(),
+                )
+            };
+        }
+
+        let f_title = create_font(-19, dpi, FW_BOLD.0 as i32);
+        let f_bold = create_font(-13, dpi, FW_SEMIBOLD.0 as i32);
+        let f_reg = create_font(-13, dpi, FW_NORMAL.0 as i32);
+        let br_header = unsafe { CreateSolidBrush(COL_HEADER_BG) };
+        let br_body = unsafe { CreateSolidBrush(COL_BODY_BG) };
+        let br_footer = unsafe { CreateSolidBrush(COL_FOOTER_BG) };
         let base = (WS_CHILD | WS_VISIBLE).0;
 
+        let pic = make_ctrl(
+            hwnd,
+            dpi,
+            "STATIC",
+            "",
+            base | SS_ICON,
+            20,
+            16,
+            32,
+            32,
+            0,
+            f_reg,
+        );
+        if !icon.is_invalid() {
+            unsafe {
+                SendMessageW(
+                    pic,
+                    STM_SETIMAGE,
+                    Some(WPARAM(IMAGE_ICON)),
+                    Some(LPARAM(icon.0 as isize)),
+                );
+            }
+        }
         make_ctrl(
             hwnd,
+            dpi,
             "STATIC",
             "Uninstall EdgeTap",
             base,
-            20,
-            18,
-            380,
-            24,
+            62,
+            19,
+            360,
+            26,
             0,
-            f_bold,
+            f_title,
         );
         make_ctrl(
             hwnd,
+            dpi,
             "STATIC",
             &format!(
-                "Removes binaries, shortcuts, autostart, and Installed Apps entry from:\r\n{}",
+                "Removes app files, shortcuts, autostart, and Installed Apps entry from:\r\n{}",
                 install_dir.display()
             ),
             base,
-            20,
-            48,
-            395,
+            22,
+            82,
+            414,
             38,
             0,
             f_reg,
         );
         let chk_delete_settings = make_ctrl(
             hwnd,
+            dpi,
             "BUTTON",
             "Also delete saved settings and logs (%LOCALAPPDATA%\\EdgeTap)",
             base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
-            20,
-            96,
-            395,
+            22,
+            128,
+            414,
             22,
             0,
             f_reg,
         );
         make_ctrl(
             hwnd,
-            "BUTTON",
-            "Uninstall",
-            base | WS_TABSTOP.0,
-            224,
-            134,
-            96,
-            28,
-            ID_BTN_UNINSTALL,
-            f_bold,
-        );
-        make_ctrl(
-            hwnd,
+            dpi,
             "BUTTON",
             "Cancel",
             base | WS_TABSTOP.0,
-            328,
-            134,
+            246,
+            178,
             88,
             28,
             ID_BTN_CANCEL,
             f_reg,
         );
+        make_ctrl(
+            hwnd,
+            dpi,
+            "BUTTON",
+            "Uninstall",
+            base | WS_TABSTOP.0,
+            342,
+            178,
+            96,
+            28,
+            ID_BTN_UNINSTALL,
+            f_bold,
+        );
 
         UNINSTALL_UI.with(|c| {
             *c.borrow_mut() = Some(UninstallUi {
+                dpi,
                 install_dir,
                 chk_delete_settings,
+                br_header,
+                br_body,
+                br_footer,
             });
         });
 
@@ -1501,14 +2172,23 @@ mod win_setup {
 
         let mut msg = MSG::default();
         while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-            let _ = unsafe { TranslateMessage(&msg) };
-            unsafe { DispatchMessageW(&msg) };
+            if !unsafe { IsDialogMessageW(hwnd, &msg) }.as_bool() {
+                let _ = unsafe { TranslateMessage(&msg) };
+                unsafe { DispatchMessageW(&msg) };
+            }
         }
 
-        UNINSTALL_UI.with(|c| *c.borrow_mut() = None);
+        UNINSTALL_UI.with(|c| {
+            if let Some(ui) = c.borrow_mut().take() {
+                let _ = unsafe { DeleteObject(HGDIOBJ(ui.br_header.0)) };
+                let _ = unsafe { DeleteObject(HGDIOBJ(ui.br_body.0)) };
+                let _ = unsafe { DeleteObject(HGDIOBJ(ui.br_footer.0)) };
+            }
+        });
         if !icon.is_invalid() {
             let _ = unsafe { DestroyIcon(icon) };
         }
+        let _ = unsafe { DeleteObject(HGDIOBJ(f_title.0)) };
         let _ = unsafe { DeleteObject(HGDIOBJ(f_bold.0)) };
         let _ = unsafe { DeleteObject(HGDIOBJ(f_reg.0)) };
         Ok(())
@@ -1535,6 +2215,9 @@ mod win_setup {
 
         let uninstall_mode = invoked_as_uninstaller || has_flag("--uninstall");
         let silent = has_flag("--silent");
+        if silent {
+            let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        }
 
         if uninstall_mode {
             let install_dir = flag_val("--install-dir").unwrap_or_else(|| {
@@ -1553,12 +2236,14 @@ mod win_setup {
                     self_delete: invoked_as_uninstaller && !has_flag("--no-self-delete"),
                 };
                 if let Err(e) = perform_uninstall(&opts) {
+                    log_setup(&format!("Silent uninstall error: {e}"));
                     eprintln!("Uninstall failed: {e}");
                     std::process::exit(1);
                 }
                 return;
             }
             if let Err(e) = run_uninstall_gui(install_dir) {
+                log_setup(&format!("Uninstall GUI error: {e}"));
                 msg_box(HWND::default(), "EdgeTap Uninstall Error", &e, true);
                 std::process::exit(1);
             }
@@ -1579,6 +2264,7 @@ mod win_setup {
                 programs_dir_override: flag_val("--programs-dir"),
             };
             if let Err(e) = perform_install(&opts, |_, _| {}) {
+                log_setup(&format!("Silent install error: {e}"));
                 eprintln!("Install failed: {e}");
                 std::process::exit(1);
             }
@@ -1586,6 +2272,7 @@ mod win_setup {
         }
 
         if let Err(e) = run_setup_gui(exe_dir) {
+            log_setup(&format!("Setup GUI error: {e}"));
             msg_box(HWND::default(), "EdgeTap Setup Error", &e, true);
             std::process::exit(1);
         }

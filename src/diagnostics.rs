@@ -15,6 +15,7 @@ pub struct DiagnosticsInput<'a> {
     pub brightness_caps: Option<&'a BrightnessCapabilities>,
     pub config_report: &'a ConfigLoadReport,
     pub dropped_events: u64,
+    pub dropped_actions: u64,
     pub include_dxva2_probe: bool,
     pub logger: &'a LocalLogger,
 }
@@ -43,6 +44,10 @@ pub fn build_diagnostics_markdown(inp: &DiagnosticsInput<'_>) -> String {
     s.push_str(&format!(
         "- Dropped input events: `{}`\n",
         inp.dropped_events
+    ));
+    s.push_str(&format!(
+        "- Dropped action jobs: `{}`\n",
+        inp.dropped_actions
     ));
     s.push_str("\n## Active Input Mode\n\n");
     s.push_str(&format!("- Status: **{}**\n", inp.input_status.label));

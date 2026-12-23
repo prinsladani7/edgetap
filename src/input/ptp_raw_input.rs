@@ -504,6 +504,7 @@ impl ParsedPtpDevice {
             });
         }
 
+        let had_down_or_move = !frame_down_or_move.is_empty();
         for s in frame_down_or_move {
             out.push(InputEvent::Contact(s));
         }
@@ -516,6 +517,13 @@ impl ParsedPtpDevice {
         {
             self.expected_frame_contacts = 0;
             self.seen_frame_contacts = 0;
+        } else if frame_count == 0
+            && self.expected_frame_contacts == 0
+            && !had_down_or_move
+            && !self.active_contacts.is_empty()
+        {
+            // Clear stale contacts if firmware omitted a tip-off packet at frame end.
+            self.active_contacts.clear();
         }
     }
 }

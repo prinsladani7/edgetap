@@ -1,12 +1,14 @@
 param(
-    [string]$Version = '0.4.0',
+    [string]$Version = '0.5.0',
     [string]$TargetDir = 'target\x86_64-pc-windows-msvc\release'
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$Stage = Join-Path $Root "dist\edgetap-$Version-x86_64-pc-windows-msvc"
+$AssetsDir = Join-Path $Root 'dist\release-assets'
+$Stage = Join-Path $AssetsDir "edgetap-$Version-x86_64-pc-windows-msvc"
 $OutExe = Join-Path $Root 'dist\EdgeTap-Setup.exe'
+$HashFile = Join-Path $AssetsDir 'EdgeTap-Setup.exe.sha256'
 $StubExe = Join-Path $Root "$TargetDir\Setup.exe"
 
 if (-not (Test-Path $StubExe)) { throw "Missing $StubExe. Build release binaries first." }
@@ -78,7 +80,7 @@ try {
 }
 
 $hash = (Get-FileHash -Path $OutExe -Algorithm SHA256).Hash.ToLowerInvariant()
-Set-Content -Path "$OutExe.sha256" -Value "$hash  EdgeTap-Setup.exe" -Encoding ASCII
+Set-Content -Path $HashFile -Value "$hash  EdgeTap-Setup.exe" -Encoding ASCII
 Write-Host "Standalone installer built: $OutExe ($((Get-Item $OutExe).Length) bytes, $([math]::Round((Get-Item $OutExe).Length/1MB, 2)) MB)"
 Write-Host "CRC-32:  0x$($crc.ToString('x8'))"
 Write-Host "SHA-256: $hash"

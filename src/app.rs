@@ -288,12 +288,15 @@ pub struct AppController {
     enabled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     dropped_counter: Arc<AtomicU64>,
+    dropped_actions: Arc<AtomicU64>,
     input_status: Mutex<ActiveInputStatus>,
     adapter: Mutex<Option<Box<dyn InputAdapter>>>,
     event_tx: SyncSender<InputEvent>,
     action_tx: SyncSender<ActionJob>,
     volume: Option<Arc<dyn VolumeControl>>,
     brightness: Option<Arc<dyn BrightnessControl>>,
+    audio_lazy: Option<Arc<LazyCoreAudio>>,
+    brightness_lazy: Option<Arc<LazyWmiBrightness>>,
     engine_thread: Option<JoinHandle<()>>,
     action_thread: Option<JoinHandle<()>>,
 }
@@ -323,17 +326,21 @@ impl AppController {
         }
 
         // Lazy on-demand backends: keep AUDIOSES/fastprox/COM RPC pools unloaded during idle startup.
-        let volume: Option<Arc<dyn VolumeControl>> = Some(Arc::new(LazyCoreAudio::new()));
-        let brightness: Option<Arc<dyn BrightnessControl>> =
-            if cfg.brightness.backend == BrightnessBackendKind::WmiInternalFirst {
-                Some(Arc::new(LazyWmiBrightness::new()))
-            } else {
-                None
-            };
+        let audio_lazy = Arc::new(LazyCoreAudio::new());
+        let volume: Option<Arc<dyn VolumeControl>> = Some(audio_lazy.clone());
+        let brightness_lazy = if cfg.brightness.backend == BrightnessBackendKind::WmiInternalFirst {
+            Some(Arc::new(LazyWmiBrightness::new()))
+        } else {
+            None
+        };
+        let brightness: Option<Arc<dyn BrightnessControl>> = brightness_lazy
+            .as_ref()
+            .map(|b| Arc::clone(b) as Arc<dyn BrightnessControl>);
 
         let enabled = Arc::new(AtomicBool::new(cfg.app.start_enabled));
         let paused = Arc::new(AtomicBool::new(false));
         let dropped_counter = Arc::new(AtomicU64::new(0));
+        let dropped_actions = Arc::new(AtomicU64::new(0));
 
         let (event_tx, event_rx) = mpsc::sync_channel::<InputEvent>(EVENT_CHANNEL_BOUND);
         let (action_tx, action_rx) = mpsc::sync_channel::<ActionJob>(ACTION_CHANNEL_BOUND);
@@ -359,6 +366,7 @@ impl AppController {
         let eng_vol = volume.clone();
         let eng_bri = brightness.clone();
         let eng_action_tx = action_tx.clone();
+        let eng_dropped_actions = Arc::clone(&dropped_actions);
         let eng_cfg = cfg.clone();
         let eng_log = logger.clone();
         let allow_screen_edge = cfg.app.input_mode == InputMode::ScreenEdgeFallback;
@@ -378,6 +386,7 @@ impl AppController {
                         eng_vol,
                         eng_bri,
                         eng_action_tx,
+                        eng_dropped_actions,
                         eng_log,
                     );
                 }));
@@ -393,12 +402,15 @@ impl AppController {
             enabled,
             paused,
             dropped_counter,
+            dropped_actions,
             input_status: Mutex::new(ActiveInputStatus::disabled("Initializing...")),
             adapter: Mutex::new(None),
             event_tx,
             action_tx,
             volume,
             brightness,
+            audio_lazy: Some(audio_lazy),
+            brightness_lazy,
             engine_thread: Some(engine_thread),
             action_thread: Some(action_thread),
         });
@@ -457,6 +469,27 @@ impl AppController {
                 .try_send(InputEvent::Reset(ResetReason::Paused));
         }
         self.logger.info("app", &format!("Gestures paused={val}"));
+    }
+
+    /// Non-waking status label for the tray context menu (avoids loading COM DLLs on right-click).
+    pub fn audio_menu_status(&self) -> &'static str {
+        match &self.audio_lazy {
+            Some(l) if l.peek().is_some() => "Ready",
+            Some(_) => "On-demand",
+            None => "Unavail",
+        }
+    }
+
+    /// Non-waking status label for the tray context menu (avoids loading WMI DLLs on right-click).
+    pub fn brightness_menu_status(&self) -> &'static str {
+        match &self.brightness_lazy {
+            Some(l) => match l.peek() {
+                Some(b) if b.capabilities().writable => "Ready",
+                Some(_) => "Unavail",
+                None => "On-demand",
+            },
+            None => "Disabled",
+        }
     }
 
     pub fn audio_status_text(&self) -> String {
@@ -591,12 +624,14 @@ impl AppController {
             .unwrap_or(0)
             + self.dropped_counter.load(Ordering::Relaxed);
 
+        let dropped_actions = self.dropped_actions.load(Ordering::Relaxed);
         let md = build_diagnostics_markdown(&DiagnosticsInput {
             input_status: &status,
             audio_status: &audio,
             brightness_caps: bri_caps.as_ref(),
             config_report: &report,
             dropped_events: dropped,
+            dropped_actions,
             include_dxva2_probe: include_dxva2,
             logger: &self.logger,
         });
@@ -684,20 +719,33 @@ impl AppController {
             }
             InputMode::PtpPreferred => {
                 let mut raw = RawInputPtpAdapter::new();
-                if raw.has_device() && raw.start(self.event_tx.clone()).is_ok() {
-                    let caps = raw.capabilities();
-                    let st = ActiveInputStatus {
-                        label: "Touchpad mode available (RawInput PTP)".to_string(),
-                        detail: caps.notes.clone(),
-                        coordinate_space: Some(caps.coordinate_space),
-                        source: Some(caps.source),
-                        global_single_finger: caps.single_finger_contacts,
-                        is_screen_edge_fallback: false,
-                        physical_rect: caps.physical_rect,
-                        capabilities: Some(caps),
-                    };
-                    (Some(Box::new(raw)), st)
-                } else if allow_screen_edge_auto_fallback {
+                let raw_err = if raw.has_device() {
+                    match raw.start(self.event_tx.clone()) {
+                        Ok(()) => {
+                            let caps = raw.capabilities();
+                            let st = ActiveInputStatus {
+                                label: "Touchpad mode available (RawInput PTP)".to_string(),
+                                detail: caps.notes.clone(),
+                                coordinate_space: Some(caps.coordinate_space),
+                                source: Some(caps.source),
+                                global_single_finger: caps.single_finger_contacts,
+                                is_screen_edge_fallback: false,
+                                physical_rect: caps.physical_rect,
+                                capabilities: Some(caps),
+                            };
+                            *self.input_status.lock().unwrap_or_else(|p| p.into_inner()) = st;
+                            *self.adapter.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some(Box::new(raw));
+                            self.logger
+                                .info("input", "Touchpad mode available (RawInput PTP)");
+                            return;
+                        }
+                        Err(e) => Some(e),
+                    }
+                } else {
+                    None
+                };
+                if allow_screen_edge_auto_fallback {
                     let mut fallback = MouseHookScreenEdgeAdapter::new();
                     match fallback.start(self.event_tx.clone()) {
                         Ok(()) => {
@@ -705,7 +753,7 @@ impl AppController {
                             let st = ActiveInputStatus {
                                 label: "Screen-edge fallback active (display edges)".to_string(),
                                 detail:
-                                    "No RawInput PTP device found; explicit auto-fallback enabled."
+                                    "No RawInput PTP device available; explicit auto-fallback enabled."
                                         .to_string(),
                                 coordinate_space: Some(caps.coordinate_space),
                                 source: Some(caps.source),
@@ -719,18 +767,19 @@ impl AppController {
                         Err(e) => (None, ActiveInputStatus::unavailable(e)),
                     }
                 } else {
-                    (
-                        None,
-                        ActiveInputStatus::unavailable(
-                            "Physical touchpad mode unavailable (no 0x0D/0x05 PTP device). Select Screen-Edge Fallback explicitly if you want display-edge controls.",
+                    let detail = match raw_err {
+                        Some(err) => format!(
+                            "Precision Touchpad found, but RawInput registration failed: {err}. Select Screen-Edge Fallback explicitly if needed."
                         ),
-                    )
+                        None => "Physical touchpad mode unavailable (no 0x0D/0x05 PTP device). Select Screen-Edge Fallback explicitly if you want display-edge controls.".to_string(),
+                    };
+                    (None, ActiveInputStatus::unavailable(detail))
                 }
             }
         };
 
         self.logger
-            .info("input", &format!("{} — {}", status.label, status.detail));
+            .info("input", &format!("{} -- {}", status.label, status.detail));
         *self.input_status.lock().unwrap_or_else(|p| p.into_inner()) = status;
         *self.adapter.lock().unwrap_or_else(|p| p.into_inner()) = maybe_adapter;
     }
@@ -767,6 +816,7 @@ fn gesture_worker_loop(
     volume: Option<Arc<dyn VolumeControl>>,
     brightness: Option<Arc<dyn BrightnessControl>>,
     action_tx: SyncSender<ActionJob>,
+    dropped_actions: Arc<AtomicU64>,
     logger: LocalLogger,
 ) {
     let epoch = Instant::now();
@@ -829,12 +879,24 @@ fn gesture_worker_loop(
                 // Coalesce burst `Move` events if more are already waiting in the channel? Keep order safe
                 // for Down/Up/Cancel/FrameSync; feed directly since channel bound is 512 and engine is O(1).
                 let cmds = engine.on_event(ev, cached_snapshot);
-                dispatch_commands(cmds, &action_tx, &mut cached_snapshot, &logger);
+                dispatch_commands(
+                    cmds,
+                    &action_tx,
+                    &dropped_actions,
+                    &mut cached_snapshot,
+                    &logger,
+                );
             }
             Err(RecvTimeoutError::Timeout) => {
                 let tick_ms = epoch.elapsed().as_millis() as u64;
                 let cmds = engine.on_tick(tick_ms);
-                dispatch_commands(cmds, &action_tx, &mut cached_snapshot, &logger);
+                dispatch_commands(
+                    cmds,
+                    &action_tx,
+                    &dropped_actions,
+                    &mut cached_snapshot,
+                    &logger,
+                );
             }
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -844,6 +906,7 @@ fn gesture_worker_loop(
 fn dispatch_commands(
     cmds: Vec<GestureCommand>,
     action_tx: &SyncSender<ActionJob>,
+    dropped_actions: &AtomicU64,
     cached: &mut SystemSnapshot,
     logger: &LocalLogger,
 ) {
@@ -851,11 +914,21 @@ fn dispatch_commands(
         match cmd {
             GestureCommand::SetVolumePercent { percent, .. } => {
                 cached.volume_percent = Some(percent);
-                let _ = action_tx.try_send(ActionJob::SetVolume(percent / 100.0));
+                if action_tx
+                    .try_send(ActionJob::SetVolume(percent / 100.0))
+                    .is_err()
+                {
+                    dropped_actions.fetch_add(1, Ordering::Relaxed);
+                }
             }
             GestureCommand::SetBrightnessPercent { percent, .. } => {
                 cached.brightness_percent = Some(percent);
-                let _ = action_tx.try_send(ActionJob::SetBrightness(percent.round() as u8));
+                if action_tx
+                    .try_send(ActionJob::SetBrightness(percent.round() as u8))
+                    .is_err()
+                {
+                    dropped_actions.fetch_add(1, Ordering::Relaxed);
+                }
             }
             GestureCommand::CornerTap {
                 corner, tap_count, ..
@@ -864,7 +937,12 @@ fn dispatch_commands(
                     "gesture",
                     &format!("Corner tap dispatched: {:?} {:?}", corner, tap_count),
                 );
-                let _ = action_tx.try_send(ActionJob::CornerTap { corner, tap_count });
+                if action_tx
+                    .try_send(ActionJob::CornerTap { corner, tap_count })
+                    .is_err()
+                {
+                    dropped_actions.fetch_add(1, Ordering::Relaxed);
+                }
             }
             GestureCommand::StateChanged { .. } => {}
         }

@@ -419,8 +419,19 @@ impl ComWmiState {
             context: format!("ExecMethod(WmiSetBrightness, path={object_path}): {e}"),
         })?;
 
-        // Verify readback cleanly.
-        let readback = self.get_current().unwrap_or(snapped);
+        // Verify readback cleanly; retry briefly if panel firmware updates CurrentBrightness asynchronously.
+        let mut readback = self.get_current().unwrap_or(snapped);
+        for _ in 0..3 {
+            if readback == snapped {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            if let Ok(cur) = self.get_current() {
+                readback = cur;
+            } else {
+                break;
+            }
+        }
         Ok(readback)
     }
 

@@ -20,7 +20,7 @@ Right-click the **EdgeTap** tray icon to:
 - View the **exact active input mode** and backend availability (`Touchpad mode available (RawInput PTP)` vs `Touchpad scoped mode (WM_POINTER)` vs `Screen-edge fallback active (display edges)` vs `Disabled`)
 - Toggle **Enabled** or **Pause Gestures** (resets active state immediately)
 - Switch **Input Mode**
-- Open the compact **native Win32 Settings window** (zones, timings, corner actions, live Test Volume / Test Brightness buttons, Reset Defaults, Save & Apply)
+- Open the sleek **native Win32 Settings window** (Common Controls v6, Per-Monitor DPI V2, dark slate header + teal accent, **live pure-GDI Touchpad Zone Map** updating as you type, Pause & Start with Windows checkboxes, Diagnostics button, custom action preservation, inline status bar, live Test Volume / Test Brightness buttons, Reset Defaults, Save & Apply)
 - Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
 - **Run Diagnostics** (exports privacy-safe report markdown)
 - Toggle **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap`, opt-in only)
@@ -35,12 +35,13 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 
 ## Quick Start (Single-File `EdgeTap-Setup.exe` — Recommended)
 
-1. Download and double-click **`EdgeTap-Setup.exe`** (`1.73 MB` standalone single-file installer — **no ZIP extraction, no PowerShell, no Administrator/UAC required**).
+1. Download and double-click **`EdgeTap-Setup.exe`** (`~1.8 MB` standalone single-file installer — **no ZIP extraction, no PowerShell, no Administrator/UAC required**, embedded `asInvoker` + `PerMonitorV2` + Common Controls v6 manifest, icon, and `VERSIONINFO`).
 2. Choose **Standard installation** (Start Menu, Installed Apps, optional Desktop shortcut & Start with Windows) or **Portable installation** (self-contained folder, zero registry changes).
-3. Upgrades stop any running `edgetap.exe` and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
-4. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder).
+3. Setup validates the CRC-32 payload, install path safety, and free disk space (`>= 10 MB`), runs installation on a **non-blocking background thread** (no black console flashes), reports any warnings clearly, and writes `%LOCALAPPDATA%\EdgeTap\logs\setup.log`.
+4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
+5. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder).
 
-A portable ZIP (`edgetap-0.4.0-x86_64-pc-windows-msvc.zip`) is also published alongside `EdgeTap-Setup.exe`.
+A portable ZIP (`edgetap-0.5.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 
@@ -82,10 +83,10 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 Outputs:
-- `target\x86_64-pc-windows-msvc\release\Setup.exe` (`323.5 KB` clean installer/uninstaller stub)
-- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.08 MB` stripped, `opt-level = "z"`, no UPX)
-- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`0.30 MB` stripped, no UPX)
-- Run `.\scripts\package.ps1; .\scripts\build-installer.ps1` to generate `dist\EdgeTap-Setup.exe` (`1.73 MB` standalone single-file installer).
+- `target\x86_64-pc-windows-msvc\release\Setup.exe` (`391.5 KB` clean installer/uninstaller stub with embedded icon, manifest & `VERSIONINFO`)
+- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.10 MB` stripped, `opt-level = "z"`, no UPX)
+- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`312.5 KB` stripped, no UPX)
+- Run `.\scripts\package.ps1; .\scripts\build-installer.ps1` to generate `dist\EdgeTap-Setup.exe` (only file at `dist\` top level; ZIP and checksums go to `dist\release-assets\`).
 
 ## Documentation
 

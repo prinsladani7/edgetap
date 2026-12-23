@@ -1,12 +1,13 @@
 param(
-    [string]$Version = '0.4.0',
+    [string]$Version = '0.5.0',
     [string]$TargetDir = 'target\x86_64-pc-windows-msvc\release'
 )
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$Stage = Join-Path $Root "dist\edgetap-$Version-x86_64-pc-windows-msvc"
-$ZipPath = Join-Path $Root "dist\edgetap-$Version-x86_64-pc-windows-msvc.zip"
+$AssetsDir = Join-Path $Root 'dist\release-assets'
+$Stage = Join-Path $AssetsDir "edgetap-$Version-x86_64-pc-windows-msvc"
+$ZipPath = Join-Path $AssetsDir "edgetap-$Version-x86_64-pc-windows-msvc.zip"
 
 if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
