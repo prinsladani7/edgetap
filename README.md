@@ -1,0 +1,98 @@
+# EdgeTap — Touchpad Edge Customizer for Windows 11
+
+**EdgeTap** is a lightweight, native **Rust + Win32/COM** background utility for Windows 11 (`x86_64-pc-windows-msvc`) that maps physical laptop **touchpad** edge slides and corner double/triple taps to system controls and safe custom actions.
+
+- **No Electron, no Tauri, no WebView, no always-open web UI.**
+- **No kernel driver, no Administrator rights required, no networking or telemetry.**
+- **Honest input-source semantics:** screen cursor coordinates (`ScreenPixels`) are never disguised as physical touchpad coordinates (`TouchpadNormalized`).
+
+## Features
+
+| Gesture | Physical Touchpad Zone | Action |
+|---|---|---|
+| **Volume** | Right edge strip (`12%` default) | Vertical slide up/down adjusts master volume (Core Audio `IAudioEndpointVolume`). |
+| **Brightness** | Bottom edge strip (`12%` default) | Horizontal slide right/left adjusts internal panel brightness (direct COM `root\WMI`). |
+| **Corner Actions** | Any of the four corners (`18% × 18%` default) | Double-tap or triple-tap dispatches the configured safe action (double waits until the third-tap window closes so both never fire). |
+
+### Native System Tray & Settings UI
+
+Right-click the **EdgeTap** tray icon to:
+- View the **exact active input mode** and backend availability (`Touchpad mode available (RawInput PTP)` vs `Touchpad scoped mode (WM_POINTER)` vs `Screen-edge fallback active (display edges)` vs `Disabled`)
+- Toggle **Enabled** or **Pause Gestures** (resets active state immediately)
+- Switch **Input Mode**
+- Open the compact **native Win32 Settings window** (zones, timings, corner actions, live Test Volume / Test Brightness buttons, Reset Defaults, Save & Apply)
+- Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
+- **Run Diagnostics** (exports privacy-safe report markdown)
+- Toggle **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap`, opt-in only)
+- **Exit** cleanly (releases raw input registration, hooks, workers, COM apartments, and tray icon)
+
+## Supported Target
+
+- **OS:** Windows 11 x64 (`x86_64-pc-windows-msvc`)
+- **Hardware verified (automated probes):** Dell Latitude 5420, Windows 11 Pro Build `26320`, Synaptics Precision Touchpad (`VID:06CB PID:CE65`, `111.2 × 63.3 mm`), LG internal display (`DISPLAY\LGD06C3`, 101 WMI brightness levels).
+
+See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibility probe and which interactive finger tests still require human confirmation.
+
+## Quick Start (Portable ZIP or Built Binaries)
+
+1. Run the interactive feasibility probe first on your laptop to verify live physical touchpad contact delivery (including when another app is focused):
+   ```powershell
+   .\ptp_probe.exe --interactive --seconds 30
+   ```
+2. Run **EdgeTap**:
+   ```powershell
+   .\edgetap.exe
+   ```
+   Or install per-user (optional autostart):
+   ```powershell
+   .\scripts\install.ps1
+   # Optional: .\scripts\install.ps1 -EnableAutostart
+   ```
+3. To uninstall (preserves `%LOCALAPPDATA%\EdgeTap` unless `-DeleteSettings` is passed):
+   ```powershell
+   .\scripts\uninstall.ps1
+   ```
+
+### Useful CLI Flags
+
+```powershell
+.\edgetap.exe --probe-backends      # Read-only PTP, WM_POINTER, Core Audio, WMI check
+.\edgetap.exe --verify-roundtrip    # Live Core Audio & WMI write + readback + restore
+.\edgetap.exe --diagnostics         # Export & print diagnostic markdown report
+.\edgetap.exe --benchmark           # Gesture engine flood + backend latency benchmark
+.\edgetap.exe --config <path>       # Use a custom TOML config file
+.\edgetap.exe --uninstall-autostart # Remove HKCU Run\EdgeTap entry only
+```
+
+## Configuration (`%LOCALAPPDATA%\EdgeTap\config.toml`)
+
+See [config/default.toml](config/default.toml). Safe action types: `none`, `toggle_mute`, `media_play_pause`, `launch_app` (explicit `exe` + `args` array; shell hosts and script extensions rejected), `open_url` (`http`/`https` allowlist), and `run_hotkey` (fixed allowlist of 10 presets). Arbitrary shell strings are rejected.
+
+## Build from Source
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --locked
+cargo build --release --locked --target x86_64-pc-windows-msvc
+```
+
+Outputs:
+- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.14 MB` stripped, no UPX)
+- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`0.31 MB` stripped, no UPX)
+
+## Documentation
+
+- [docs/requirements.md](docs/requirements.md) — Functional & non-functional requirements and naming rules
+- [docs/architecture.md](docs/architecture.md) — Layered architecture & thread/COM invariants
+- [docs/compatibility.md](docs/compatibility.md) — Feasibility probe evidence & Go/No-Go decision
+- [docs/test-plan.md](docs/test-plan.md) — QA matrix (`G-01`..`G-12`, `W-01`..`W-05`, `P-01`..`P-02`)
+- [docs/benchmarks.md](docs/benchmarks.md) — Measured size, idle CPU/RAM, latency, and PE imports
+- [docs/privacy-and-security.md](docs/privacy-and-security.md) — Privacy guarantees & action security policy
+- [docs/signing-guide.md](docs/signing-guide.md) — Authenticode signing & SmartScreen notes
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — Minimal crate licenses
+
+## License
+
+MIT — see [LICENSE](LICENSE).

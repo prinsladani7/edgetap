@@ -1,0 +1,836 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::core::PCWSTR;
+
+use crate::actions::brightness::{BrightnessControl, WmiBrightness};
+use crate::actions::launch::SafeActionExecutor;
+use crate::actions::volume::{CoreAudioVolume, VolumeControl};
+use crate::config::{
+    ActionConfig, BrightnessBackendKind, ConfigLoadReport, EdgeTapConfig, InputMode,
+    save_config_atomic,
+};
+use crate::diagnostics::{DiagnosticsInput, build_diagnostics_markdown, write_diagnostics_file};
+use crate::events::{
+    ActionResult, Corner, GestureCommand, InputEvent, ResetReason, SystemSnapshot, TapCount,
+};
+use crate::gesture::GestureEngine;
+use crate::input::adapter::InputAdapter;
+use crate::input::mouse_hook::MouseHookScreenEdgeAdapter;
+use crate::input::ptp::ActiveInputStatus;
+use crate::input::ptp_raw_input::RawInputPtpAdapter;
+use crate::input::ptp_wm_pointer::WmPointerPtpAdapter;
+use crate::logging::LocalLogger;
+
+const RUN_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE_NAME: &str = "EdgeTap";
+const EVENT_CHANNEL_BOUND: usize = 512;
+const ACTION_CHANNEL_BOUND: usize = 64;
+
+/// User-scoped single-instance mutex guard (`Local\EdgeTap_SingleInstance_<username>`).
+pub struct SingleInstanceGuard {
+    handle: HANDLE,
+}
+
+impl SingleInstanceGuard {
+    pub fn acquire() -> Result<Self, String> {
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".to_string());
+        let safe_user: String = user
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let name = format!("Local\\EdgeTap_SingleInstance_{safe_user}\0");
+        let wide: Vec<u16> = name.encode_utf16().collect();
+        // SAFETY: `wide` is NUL-terminated UTF-16 valid for the call duration.
+        let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }
+            .map_err(|e| format!("CreateMutexW failed: {e}"))?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            let _ = unsafe { CloseHandle(handle) };
+            return Err("EdgeTap is already running for this user session.".to_string());
+        }
+        Ok(Self { handle })
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() {
+            let _ = unsafe { CloseHandle(self.handle) };
+        }
+    }
+}
+
+/// Check if per-user autostart entry exists in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub fn is_autostart_enabled() -> bool {
+    let subkey: Vec<u16> = RUN_REG_SUBKEY.encode_utf16().chain(Some(0)).collect();
+    let valname: Vec<u16> = RUN_VALUE_NAME.encode_utf16().chain(Some(0)).collect();
+    let mut hkey = Default::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    let mut size = 0u32;
+    let exists = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(valname.as_ptr()),
+            None,
+            None,
+            None,
+            Some(&mut size),
+        )
+    }
+    .is_ok();
+    let _ = unsafe { RegCloseKey(hkey) };
+    exists
+}
+
+/// Enable or disable per-user autostart by writing/removing ONLY the `EdgeTap` value.
+pub fn set_autostart_enabled(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    let subkey: Vec<u16> = RUN_REG_SUBKEY.encode_utf16().chain(Some(0)).collect();
+    let valname: Vec<u16> = RUN_VALUE_NAME.encode_utf16().chain(Some(0)).collect();
+    let mut hkey = Default::default();
+    unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    }
+    .ok()
+    .map_err(|e| format!("RegOpenKeyExW(Run) failed: {e}"))?;
+
+    let result = if enabled {
+        let quoted = format!("\"{}\"", exe_path.display());
+        let data_w: Vec<u16> = quoted.encode_utf16().chain(Some(0)).collect();
+        let bytes =
+            unsafe { std::slice::from_raw_parts(data_w.as_ptr().cast::<u8>(), data_w.len() * 2) };
+        unsafe { RegSetValueExW(hkey, PCWSTR(valname.as_ptr()), Some(0), REG_SZ, Some(bytes)) }
+            .ok()
+            .map_err(|e| format!("RegSetValueExW failed: {e}"))
+    } else {
+        let res = unsafe { RegDeleteValueW(hkey, PCWSTR(valname.as_ptr())) };
+        // Ignore ERROR_FILE_NOT_FOUND (already removed).
+        if res.is_ok() || res.0 == 2 {
+            Ok(())
+        } else {
+            Err(format!("RegDeleteValueW failed: {res:?}"))
+        }
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    result
+}
+
+enum ActionJob {
+    SetVolume(f32),
+    SetBrightness(u8),
+    CornerTap { corner: Corner, tap_count: TapCount },
+    RefreshDevices,
+    ReloadExecutor(Box<EdgeTapConfig>),
+    Shutdown,
+}
+
+/// Runtime controller coordinating adapters, pure gesture engine, backend workers, config, and logs.
+pub struct AppController {
+    config_path: PathBuf,
+    config_dir: PathBuf,
+    config_report: Mutex<ConfigLoadReport>,
+    config: Mutex<EdgeTapConfig>,
+    logger: LocalLogger,
+    enabled: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    dropped_counter: Arc<AtomicU64>,
+    input_status: Mutex<ActiveInputStatus>,
+    adapter: Mutex<Option<Box<dyn InputAdapter>>>,
+    event_tx: SyncSender<InputEvent>,
+    action_tx: Sender<ActionJob>,
+    volume: Option<Arc<dyn VolumeControl>>,
+    brightness: Option<Arc<dyn BrightnessControl>>,
+    engine_thread: Option<JoinHandle<()>>,
+    action_thread: Option<JoinHandle<()>>,
+}
+
+impl AppController {
+    pub fn start(config_path: PathBuf) -> Result<Arc<Self>, String> {
+        let config_dir = config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(EdgeTapConfig::default_config_dir);
+        let logger = LocalLogger::new(Some(&config_dir));
+        let report = EdgeTapConfig::load_or_create(&config_path);
+        let cfg = report.config.clone();
+
+        logger.info(
+            "app",
+            &format!(
+                "Starting EdgeTap v{} (config={}, created_default={}, fallback={})",
+                env!("CARGO_PKG_VERSION"),
+                report.path.display(),
+                report.created_default,
+                report.used_fallback_defaults
+            ),
+        );
+        for issue in &report.issues {
+            logger.warn("config", &format!("{}: {}", issue.key, issue.message));
+        }
+
+        let volume: Option<Arc<dyn VolumeControl>> = match CoreAudioVolume::new() {
+            Ok(v) => {
+                let name = v.endpoint_name().unwrap_or_else(|_| "unknown".to_string());
+                logger.info("audio", &format!("Core Audio ready: {name}"));
+                Some(Arc::new(v))
+            }
+            Err(e) => {
+                logger.warn("audio", &format!("Core Audio unavailable: {e}"));
+                None
+            }
+        };
+
+        let brightness: Option<Arc<dyn BrightnessControl>> =
+            if cfg.brightness.backend == BrightnessBackendKind::WmiInternalFirst {
+                match WmiBrightness::new() {
+                    Ok(b) => {
+                        let caps = b.capabilities();
+                        logger.info("brightness", &caps.status_message);
+                        Some(Arc::new(b))
+                    }
+                    Err(e) => {
+                        logger.warn("brightness", &format!("WMI brightness unavailable: {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+        let enabled = Arc::new(AtomicBool::new(cfg.app.start_enabled));
+        let paused = Arc::new(AtomicBool::new(false));
+        let dropped_counter = Arc::new(AtomicU64::new(0));
+
+        let (event_tx, event_rx) = mpsc::sync_channel::<InputEvent>(EVENT_CHANNEL_BOUND);
+        let (action_tx, action_rx) = mpsc::channel::<ActionJob>();
+
+        // Dedicated action worker thread (never stalls input callbacks or gesture engine).
+        let act_vol = volume.clone();
+        let act_bri = brightness.clone();
+        let act_cfg = cfg.clone();
+        let act_log = logger.clone();
+        let action_thread = thread::Builder::new()
+            .name("edgetap-actions".to_string())
+            .spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    action_worker_loop(action_rx, act_vol, act_bri, act_cfg, act_log);
+                }));
+            })
+            .map_err(|e| format!("failed to spawn action worker: {e}"))?;
+
+        // Dedicated event-driven gesture engine thread (0% CPU idle: blocks on recv() when no tap window active).
+        let eng_enabled = Arc::clone(&enabled);
+        let eng_paused = Arc::clone(&paused);
+        let eng_vol = volume.clone();
+        let eng_bri = brightness.clone();
+        let eng_action_tx = action_tx.clone();
+        let eng_cfg = cfg.clone();
+        let eng_log = logger.clone();
+        let allow_screen_edge = cfg.app.input_mode == InputMode::ScreenEdgeFallback;
+        let shared_engine_cfg = Arc::new(Mutex::new((eng_cfg, allow_screen_edge)));
+        let engine_cfg_ref = Arc::clone(&shared_engine_cfg);
+
+        let engine_thread = thread::Builder::new()
+            .name("edgetap-gesture-engine".to_string())
+            .spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    gesture_worker_loop(
+                        event_rx,
+                        engine_cfg_ref,
+                        eng_enabled,
+                        eng_paused,
+                        eng_vol,
+                        eng_bri,
+                        eng_action_tx,
+                        eng_log,
+                    );
+                }));
+            })
+            .map_err(|e| format!("failed to spawn gesture engine worker: {e}"))?;
+
+        let controller = Arc::new(Self {
+            config_path,
+            config_dir,
+            config_report: Mutex::new(report),
+            config: Mutex::new(cfg.clone()),
+            logger,
+            enabled,
+            paused,
+            dropped_counter,
+            input_status: Mutex::new(ActiveInputStatus::disabled("Initializing...")),
+            adapter: Mutex::new(None),
+            event_tx,
+            action_tx,
+            volume,
+            brightness,
+            engine_thread: Some(engine_thread),
+            action_thread: Some(action_thread),
+        });
+
+        let _ = shared_engine_cfg;
+        controller.apply_input_mode(cfg.app.input_mode, cfg.app.allow_screen_edge_auto_fallback);
+        Ok(controller)
+    }
+
+    pub fn config(&self) -> EdgeTapConfig {
+        match self.config.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    pub fn config_path(&self) -> &Path {
+        &self.config_path
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    pub fn input_status(&self) -> ActiveInputStatus {
+        match self.input_status.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub fn set_enabled(&self, val: bool) {
+        self.enabled.store(val, Ordering::Release);
+        if !val {
+            let _ = self
+                .event_tx
+                .try_send(InputEvent::Reset(ResetReason::Disabled));
+        }
+        self.logger.info("app", &format!("Gestures enabled={val}"));
+    }
+
+    pub fn set_paused(&self, val: bool) {
+        self.paused.store(val, Ordering::Release);
+        if val {
+            let _ = self
+                .event_tx
+                .try_send(InputEvent::Reset(ResetReason::Paused));
+        }
+        self.logger.info("app", &format!("Gestures paused={val}"));
+    }
+
+    pub fn audio_status_text(&self) -> String {
+        match &self.volume {
+            Some(v) => match (v.endpoint_name(), v.get_scalar(), v.is_muted()) {
+                (Ok(name), Ok(s), Ok(m)) => {
+                    format!(
+                        "Ready: {name} ({:.0}%{})",
+                        s * 100.0,
+                        if m { ", muted" } else { "" }
+                    )
+                }
+                (Ok(name), _, _) => format!("Endpoint found: {name}"),
+                (Err(e), _, _) => format!("Unavailable: {e}"),
+            },
+            None => "Unavailable (Core Audio init failed)".to_string(),
+        }
+    }
+
+    pub fn brightness_status_text(&self) -> String {
+        match &self.brightness {
+            Some(b) => b.capabilities().status_message,
+            None => "Brightness control unavailable for this panel/driver; volume gestures remain enabled.".to_string(),
+        }
+    }
+
+    pub fn notify_power_event(&self) {
+        let _ = self
+            .event_tx
+            .try_send(InputEvent::Reset(ResetReason::PowerSuspendOrResume));
+        let _ = self.action_tx.send(ActionJob::RefreshDevices);
+        self.logger.info(
+            "lifecycle",
+            "Power event received; gesture state reset and backends refreshed",
+        );
+    }
+
+    pub fn notify_display_change(&self) {
+        let _ = self
+            .event_tx
+            .try_send(InputEvent::Reset(ResetReason::DisplayChanged));
+        let _ = self.action_tx.send(ActionJob::RefreshDevices);
+        self.logger.info(
+            "lifecycle",
+            "Display topology changed; gesture state reset and brightness targets refreshed",
+        );
+    }
+
+    pub fn set_input_mode(&self, mode: InputMode) -> Result<(), String> {
+        let mut cfg = self.config();
+        cfg.app.input_mode = mode;
+        save_config_atomic(&self.config_path, &cfg).map_err(|e| e.to_string())?;
+        let auto = cfg.app.allow_screen_edge_auto_fallback;
+        *self.config.lock().unwrap_or_else(|p| p.into_inner()) = cfg.clone();
+        let _ = self
+            .action_tx
+            .send(ActionJob::ReloadExecutor(Box::new(cfg)));
+        self.apply_input_mode(mode, auto);
+        Ok(())
+    }
+
+    pub fn save_and_reload_config(&self, new_cfg: EdgeTapConfig) -> Result<(), String> {
+        save_config_atomic(&self.config_path, &new_cfg).map_err(|e| e.to_string())?;
+        let mode = new_cfg.app.input_mode;
+        let auto = new_cfg.app.allow_screen_edge_auto_fallback;
+        *self.config.lock().unwrap_or_else(|p| p.into_inner()) = new_cfg.clone();
+        if let Ok(mut rep) = self.config_report.lock() {
+            rep.config = new_cfg.clone();
+            rep.issues.clear();
+            rep.used_fallback_defaults = false;
+        }
+        let _ = self
+            .action_tx
+            .send(ActionJob::ReloadExecutor(Box::new(new_cfg)));
+        let _ = self
+            .event_tx
+            .try_send(InputEvent::Reset(ResetReason::ConfigReloaded));
+        self.apply_input_mode(mode, auto);
+        self.logger
+            .info("config", "Configuration saved atomically and reloaded");
+        Ok(())
+    }
+
+    pub fn test_volume_pulse(&self) -> Result<String, String> {
+        let vol = self
+            .volume
+            .as_ref()
+            .ok_or_else(|| "Audio backend unavailable".to_string())?;
+        let orig = vol.get_scalar().map_err(|e| e.to_string())?;
+        let delta = if orig > 0.90 { -0.02 } else { 0.02 };
+        let target = (orig + delta).clamp(0.0, 1.0);
+        vol.set_scalar(target).map_err(|e| e.to_string())?;
+        let readback = vol.get_scalar().map_err(|e| e.to_string())?;
+        vol.set_scalar(orig).map_err(|e| e.to_string())?;
+        Ok(format!(
+            "Volume OK: {:.0}% -> {:.0}% -> restored {:.0}%",
+            orig * 100.0,
+            readback * 100.0,
+            orig * 100.0
+        ))
+    }
+
+    pub fn test_brightness_pulse(&self) -> Result<String, String> {
+        let bri = self
+            .brightness
+            .as_ref()
+            .ok_or_else(|| "Internal brightness unavailable".to_string())?;
+        let orig = bri.get_current().map_err(|e| e.to_string())?;
+        let target = if orig >= 98 { orig - 2 } else { orig + 2 };
+        let readback = bri.set_percent(target).map_err(|e| e.to_string())?;
+        let _ = bri.set_percent(orig);
+        Ok(format!(
+            "Brightness OK: {orig}% -> {readback}% -> restored {orig}%"
+        ))
+    }
+
+    pub fn export_diagnostics(&self, include_dxva2: bool) -> Result<PathBuf, String> {
+        let status = self.input_status();
+        let audio = self.audio_status_text();
+        let bri_caps = self.brightness.as_ref().map(|b| b.capabilities());
+        let report = self
+            .config_report
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let dropped = self
+            .adapter
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|a| a.dropped_events())
+            .unwrap_or(0)
+            + self.dropped_counter.load(Ordering::Relaxed);
+
+        let md = build_diagnostics_markdown(&DiagnosticsInput {
+            input_status: &status,
+            audio_status: &audio,
+            brightness_caps: bri_caps.as_ref(),
+            config_report: &report,
+            dropped_events: dropped,
+            include_dxva2_probe: include_dxva2,
+            logger: &self.logger,
+        });
+        write_diagnostics_file(&self.config_dir, &md)
+    }
+
+    fn apply_input_mode(&self, mode: InputMode, allow_screen_edge_auto_fallback: bool) {
+        // Stop any existing adapter first so hooks/registrations never stack.
+        if let Some(mut prev) = self
+            .adapter
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            self.dropped_counter
+                .fetch_add(prev.dropped_events(), Ordering::Relaxed);
+            let _ = prev.stop();
+        }
+        let _ = self
+            .event_tx
+            .try_send(InputEvent::Reset(ResetReason::AdapterRestart));
+
+        let (maybe_adapter, status): (Option<Box<dyn InputAdapter>>, ActiveInputStatus) = match mode
+        {
+            InputMode::Disabled => (None, ActiveInputStatus::disabled("Disabled in settings")),
+            InputMode::PtpRawInput => {
+                let mut a = RawInputPtpAdapter::new();
+                match a.start(self.event_tx.clone()) {
+                    Ok(()) => {
+                        let caps = a.capabilities();
+                        let st = ActiveInputStatus {
+                            label: "Touchpad mode available (RawInput PTP)".to_string(),
+                            detail: caps.notes.clone(),
+                            coordinate_space: Some(caps.coordinate_space),
+                            source: Some(caps.source),
+                            global_single_finger: caps.single_finger_contacts,
+                            is_screen_edge_fallback: false,
+                            physical_rect: caps.physical_rect,
+                            capabilities: Some(caps),
+                        };
+                        (Some(Box::new(a)), st)
+                    }
+                    Err(e) => (None, ActiveInputStatus::unavailable(e)),
+                }
+            }
+            InputMode::PtpWmPointer => {
+                let mut a = WmPointerPtpAdapter::new();
+                match a.start(self.event_tx.clone()) {
+                    Ok(()) => {
+                        let caps = a.capabilities();
+                        let st = ActiveInputStatus {
+                            label: "Touchpad scoped mode (WM_POINTER)".to_string(),
+                            detail: caps.notes.clone(),
+                            coordinate_space: Some(caps.coordinate_space),
+                            source: Some(caps.source),
+                            global_single_finger: false,
+                            is_screen_edge_fallback: false,
+                            physical_rect: caps.physical_rect,
+                            capabilities: Some(caps),
+                        };
+                        (Some(Box::new(a)), st)
+                    }
+                    Err(e) => (None, ActiveInputStatus::unavailable(e)),
+                }
+            }
+            InputMode::ScreenEdgeFallback => {
+                let mut a = MouseHookScreenEdgeAdapter::new();
+                match a.start(self.event_tx.clone()) {
+                    Ok(()) => {
+                        let caps = a.capabilities();
+                        let st = ActiveInputStatus {
+                            label: "Screen-edge fallback active (display edges)".to_string(),
+                            detail: caps.notes.clone(),
+                            coordinate_space: Some(caps.coordinate_space),
+                            source: Some(caps.source),
+                            global_single_finger: false,
+                            is_screen_edge_fallback: true,
+                            physical_rect: None,
+                            capabilities: Some(caps),
+                        };
+                        (Some(Box::new(a)), st)
+                    }
+                    Err(e) => (None, ActiveInputStatus::unavailable(e)),
+                }
+            }
+            InputMode::PtpPreferred => {
+                let mut raw = RawInputPtpAdapter::new();
+                if raw.has_device() && raw.start(self.event_tx.clone()).is_ok() {
+                    let caps = raw.capabilities();
+                    let st = ActiveInputStatus {
+                        label: "Touchpad mode available (RawInput PTP)".to_string(),
+                        detail: caps.notes.clone(),
+                        coordinate_space: Some(caps.coordinate_space),
+                        source: Some(caps.source),
+                        global_single_finger: caps.single_finger_contacts,
+                        is_screen_edge_fallback: false,
+                        physical_rect: caps.physical_rect,
+                        capabilities: Some(caps),
+                    };
+                    (Some(Box::new(raw)), st)
+                } else if allow_screen_edge_auto_fallback {
+                    let mut fallback = MouseHookScreenEdgeAdapter::new();
+                    match fallback.start(self.event_tx.clone()) {
+                        Ok(()) => {
+                            let caps = fallback.capabilities();
+                            let st = ActiveInputStatus {
+                                label: "Screen-edge fallback active (display edges)".to_string(),
+                                detail:
+                                    "No RawInput PTP device found; explicit auto-fallback enabled."
+                                        .to_string(),
+                                coordinate_space: Some(caps.coordinate_space),
+                                source: Some(caps.source),
+                                global_single_finger: false,
+                                is_screen_edge_fallback: true,
+                                physical_rect: None,
+                                capabilities: Some(caps),
+                            };
+                            (Some(Box::new(fallback)), st)
+                        }
+                        Err(e) => (None, ActiveInputStatus::unavailable(e)),
+                    }
+                } else {
+                    (
+                        None,
+                        ActiveInputStatus::unavailable(
+                            "Physical touchpad mode unavailable (no 0x0D/0x05 PTP device). Select Screen-Edge Fallback explicitly if you want display-edge controls.",
+                        ),
+                    )
+                }
+            }
+        };
+
+        self.logger
+            .info("input", &format!("{} — {}", status.label, status.detail));
+        *self.input_status.lock().unwrap_or_else(|p| p.into_inner()) = status;
+        *self.adapter.lock().unwrap_or_else(|p| p.into_inner()) = maybe_adapter;
+    }
+
+    pub fn shutdown(&mut self) {
+        self.logger.info("app", "Shutting down EdgeTap cleanly");
+        if let Some(mut adapter) = self
+            .adapter
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            let _ = adapter.stop();
+        }
+        let _ = self
+            .event_tx
+            .try_send(InputEvent::Reset(ResetReason::Shutdown));
+        let _ = self.action_tx.send(ActionJob::Shutdown);
+        if let Some(h) = self.engine_thread.take() {
+            let _ = h.join();
+        }
+        if let Some(h) = self.action_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gesture_worker_loop(
+    rx: mpsc::Receiver<InputEvent>,
+    cfg_state: Arc<Mutex<(EdgeTapConfig, bool)>>,
+    enabled: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    volume: Option<Arc<dyn VolumeControl>>,
+    brightness: Option<Arc<dyn BrightnessControl>>,
+    action_tx: Sender<ActionJob>,
+    logger: LocalLogger,
+) {
+    let epoch = Instant::now();
+    let (init_cfg, init_screen) = cfg_state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let mut engine = GestureEngine::new(init_cfg, init_screen);
+    let mut cached_snapshot = SystemSnapshot::default();
+    let mut last_snapshot_refresh: Option<Instant> = None;
+
+    let refresh_snapshot = |snap: &mut SystemSnapshot, last: &mut Option<Instant>| {
+        // Refresh cached baseline at most once per 400ms so gesture begin stays fast & drift-free.
+        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+            return;
+        }
+        if let Some(v) = &volume {
+            snap.volume_percent = v.get_scalar().ok().map(|s| s * 100.0);
+        }
+        if let Some(b) = &brightness {
+            snap.brightness_percent = b.get_current().ok().map(f32::from);
+        }
+        *last = Some(Instant::now());
+    };
+
+    loop {
+        let now_ms = epoch.elapsed().as_millis() as u64;
+        // Event-driven wait: block indefinitely when no corner tap window is pending.
+        let recv_res = match engine.next_deadline_ms() {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(deadline_ms) => {
+                let wait_ms = deadline_ms.saturating_sub(now_ms);
+                rx.recv_timeout(Duration::from_millis(wait_ms))
+            }
+        };
+
+        match recv_res {
+            Ok(InputEvent::Reset(ResetReason::Shutdown)) => break,
+            Ok(InputEvent::Reset(ResetReason::ConfigReloaded)) => {
+                let (new_cfg, allow_screen) =
+                    cfg_state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                engine.update_config(new_cfg, allow_screen);
+                last_snapshot_refresh = None;
+            }
+            Ok(ev) => {
+                if !enabled.load(Ordering::Acquire) || paused.load(Ordering::Acquire) {
+                    engine.reset();
+                    continue;
+                }
+                if matches!(
+                    ev,
+                    InputEvent::Contact(ref c) if c.phase == crate::events::ContactPhase::Down
+                ) || matches!(
+                    ev,
+                    InputEvent::ScreenPointer {
+                        button_down: true,
+                        ..
+                    }
+                ) {
+                    refresh_snapshot(&mut cached_snapshot, &mut last_snapshot_refresh);
+                }
+
+                // Coalesce burst `Move` events if more are already waiting in the channel? Keep order safe
+                // for Down/Up/Cancel/FrameSync; feed directly since channel bound is 512 and engine is O(1).
+                let cmds = engine.on_event(ev, cached_snapshot);
+                dispatch_commands(cmds, &action_tx, &mut cached_snapshot, &logger);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let tick_ms = epoch.elapsed().as_millis() as u64;
+                let cmds = engine.on_tick(tick_ms);
+                dispatch_commands(cmds, &action_tx, &mut cached_snapshot, &logger);
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn dispatch_commands(
+    cmds: Vec<GestureCommand>,
+    action_tx: &Sender<ActionJob>,
+    cached: &mut SystemSnapshot,
+    logger: &LocalLogger,
+) {
+    for cmd in cmds {
+        match cmd {
+            GestureCommand::SetVolumePercent { percent, .. } => {
+                cached.volume_percent = Some(percent);
+                let _ = action_tx.send(ActionJob::SetVolume(percent / 100.0));
+            }
+            GestureCommand::SetBrightnessPercent { percent, .. } => {
+                cached.brightness_percent = Some(percent);
+                let _ = action_tx.send(ActionJob::SetBrightness(percent.round() as u8));
+            }
+            GestureCommand::CornerTap {
+                corner, tap_count, ..
+            } => {
+                logger.info(
+                    "gesture",
+                    &format!("Corner tap dispatched: {:?} {:?}", corner, tap_count),
+                );
+                let _ = action_tx.send(ActionJob::CornerTap { corner, tap_count });
+            }
+            GestureCommand::StateChanged { .. } => {}
+        }
+    }
+}
+
+fn action_worker_loop(
+    rx: mpsc::Receiver<ActionJob>,
+    volume: Option<Arc<dyn VolumeControl>>,
+    brightness: Option<Arc<dyn BrightnessControl>>,
+    mut cfg: EdgeTapConfig,
+    logger: LocalLogger,
+) {
+    let mut executor = SafeActionExecutor::new(
+        cfg.recognition.action_debounce_ms,
+        &cfg.recognition.allowed_url_schemes,
+        volume.clone(),
+    );
+    let _ = ACTION_CHANNEL_BOUND;
+
+    while let Ok(job) = rx.recv() {
+        match job {
+            ActionJob::Shutdown => break,
+            ActionJob::ReloadExecutor(new_cfg) => {
+                let new_cfg = *new_cfg;
+                executor = SafeActionExecutor::new(
+                    new_cfg.recognition.action_debounce_ms,
+                    &new_cfg.recognition.allowed_url_schemes,
+                    volume.clone(),
+                );
+                cfg = new_cfg;
+            }
+            ActionJob::RefreshDevices => {
+                if let Some(v) = &volume {
+                    if let Err(e) = v.refresh_endpoint() {
+                        logger.warn("audio", &format!("Refresh failed: {e}"));
+                    }
+                }
+                if let Some(b) = &brightness {
+                    if let Err(e) = b.refresh_targets() {
+                        logger.warn("brightness", &format!("Refresh failed: {e}"));
+                    }
+                }
+            }
+            ActionJob::SetVolume(scalar) => {
+                if let Some(v) = &volume {
+                    if let Err(e) = v.set_scalar(scalar) {
+                        logger.warn("audio", &format!("SetVolume failed: {e}"));
+                    }
+                }
+            }
+            ActionJob::SetBrightness(pct) => {
+                if let Some(b) = &brightness {
+                    if let Err(e) = b.set_percent(pct) {
+                        logger.warn("brightness", &format!("SetBrightness failed: {e}"));
+                    }
+                }
+            }
+            ActionJob::CornerTap { corner, tap_count } => {
+                let action: ActionConfig = cfg.actions.get(corner, tap_count).clone();
+                let res = executor.execute(&action);
+                match res {
+                    ActionResult::Executed { action } => {
+                        logger.info("action", &format!("Executed {action}"));
+                    }
+                    ActionResult::Skipped { reason } => {
+                        logger.info("action", &format!("Skipped ({reason})"));
+                    }
+                    ActionResult::Unavailable { reason } => {
+                        logger.warn("action", &format!("Unavailable: {reason}"));
+                    }
+                    ActionResult::Rejected { reason } => {
+                        logger.warn("action", &format!("Rejected by policy: {reason}"));
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,95 @@
+# EdgeTap Default Configuration (schema v1)
+# Saved to %LOCALAPPDATA%\EdgeTap\config.toml on first run.
+#
+# IMPORTANT:
+# - Physical touchpad gestures require a verified Precision Touchpad input adapter
+#   (RawInput HID Usage 0x0D/0x05 via passive RIDEV_INPUTSINK or WM_POINTER).
+# - If only mouse cursor events are available, `screen_edge_fallback` operates on
+#   DISPLAY SCREEN EDGES (ScreenPixels), NOT physical touchpad edges.
+
+schema_version = 1
+
+[app]
+start_enabled = true
+start_with_windows = false
+show_notifications = true
+# ptp_preferred | ptp_raw_input | ptp_wm_pointer | screen_edge_fallback | disabled
+input_mode = "ptp_preferred"
+# When true, if no verified touchpad adapter is available under `ptp_preferred`,
+# stay in Standby (Touchpad unavailable) rather than silently switching to screen edges.
+allow_screen_edge_auto_fallback = false
+# Optional safe pause/resume global hotkey ("none" | "Ctrl+Alt+P" | "Ctrl+Alt+Shift+E")
+pause_hotkey = "none"
+
+[zones]
+right_edge_ratio = 0.12
+bottom_edge_ratio = 0.12
+left_edge_ratio = 0.12
+corner_width_ratio = 0.18
+corner_height_ratio = 0.18
+
+[volume]
+enabled = true
+edge = "right"
+axis = "vertical"
+up_increases = true
+percent_per_pad_ratio = 66.0
+minimum_percent = 0
+maximum_percent = 100
+update_hz = 12
+
+[brightness]
+enabled = true
+edge = "bottom"
+axis = "horizontal"
+right_increases = true
+percent_per_pad_ratio = 66.0
+minimum_percent = 0
+maximum_percent = 100
+update_hz = 8
+# wmi_internal_first | disabled
+backend = "wmi_internal_first"
+# External monitor MCCS/DDC-CI via DXVA2 is disabled by default (opt-in only).
+allow_dxva2_external = false
+
+[recognition]
+drag_deadzone_ratio = 0.03
+tap_max_duration_ms = 250
+tap_interval_ms = 350
+tap_max_drift_ratio = 0.02
+corner_action_exact_count = true
+cancel_on_contact_count_change = true
+# Ignore contacts flagged low-confidence (palm rejection) by Precision Touchpad firmware.
+require_confident_contacts = true
+# Cooldown between dispatched corner actions (ms) to prevent accidental rapid launches.
+action_debounce_ms = 250
+# Optional allowlist of extra URL schemes beyond http/https (empty by default).
+allowed_url_schemes = []
+
+[actions.top_left.double]
+type = "toggle_mute"
+
+[actions.top_left.triple]
+type = "launch_app"
+exe = "notepad.exe"
+args = []
+
+[actions.top_right.double]
+type = "media_play_pause"
+
+[actions.top_right.triple]
+type = "none"
+
+[actions.bottom_left.double]
+type = "launch_app"
+exe = "calc.exe"
+args = []
+
+[actions.bottom_left.triple]
+type = "none"
+
+[actions.bottom_right.double]
+type = "none"
+
+[actions.bottom_right.triple]
+type = "none"
