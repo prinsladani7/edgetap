@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.2.0',
+    [string]$Version = '0.3.0',
     [string]$TargetDir = 'target\x86_64-pc-windows-msvc\release'
 )
 
@@ -12,6 +12,7 @@ if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
+Copy-Item -Force (Join-Path $Root "$TargetDir\Setup.exe") $Stage
 Copy-Item -Force (Join-Path $Root "$TargetDir\edgetap.exe") $Stage
 Copy-Item -Force (Join-Path $Root "$TargetDir\ptp_probe.exe") $Stage
 Copy-Item -Force (Join-Path $Root 'config\default.toml') $Stage

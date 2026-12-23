@@ -33,25 +33,33 @@ Right-click the **EdgeTap** tray icon to:
 
 See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibility probe and which interactive finger tests still require human confirmation.
 
-## Quick Start (Portable ZIP or Built Binaries)
+## Quick Start (Extract ZIP & Run `Setup.exe`)
 
-1. Run the interactive feasibility probe first on your laptop to verify live physical touchpad contact delivery (including when another app is focused):
-   ```powershell
-   .\ptp_probe.exe --interactive --seconds 30
-   ```
-2. Run **EdgeTap**:
-   ```powershell
-   .\edgetap.exe
-   ```
-   Or install per-user (optional autostart):
-   ```powershell
-   .\scripts\install.ps1
-   # Optional: .\scripts\install.ps1 -EnableAutostart
-   ```
-3. To uninstall (preserves `%LOCALAPPDATA%\EdgeTap` unless `-DeleteSettings` is passed):
-   ```powershell
-   .\scripts\uninstall.ps1
-   ```
+1. Download and extract the entire `edgetap-0.3.0-x86_64-pc-windows-msvc.zip` archive.
+2. Double-click **`Setup.exe`** (native Win32 installer, **no Administrator/UAC required**).
+3. Choose your options during setup:
+   - Custom install location (default: `%LOCALAPPDATA%\Programs\EdgeTap`, with **Browse...**)
+   - **Create Desktop shortcut** (`EdgeTap.lnk` with custom icon)
+   - **Create Start Menu shortcut** (shows up in Windows 11 Start / Apps search)
+   - **Register in Windows Installed Apps** (`Settings > Apps > Installed apps` with icon & working **Uninstall** button)
+   - **Start EdgeTap automatically when I sign in to Windows** (optional `HKCU\...\Run\EdgeTap`)
+   - **Launch EdgeTap immediately after setup finishes**
+4. Upgrades preserve your existing `%LOCALAPPDATA%\EdgeTap\config.toml`.
+5. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder). You can choose whether to keep or delete saved settings.
+
+### Optional Feasibility Probe (Recommended First)
+
+Run the interactive probe to verify live physical touchpad contact delivery (including when another app is focused):
+```powershell
+.\ptp_probe.exe --interactive --seconds 30
+```
+
+### Silent Setup / Uninstall Flags
+
+```powershell
+.\Setup.exe --silent [--install-dir <path>] [--no-desktop-shortcut] [--no-start-menu] [--no-register-app] [--autostart] [--launch]
+.\Uninstall.exe --uninstall --silent [--delete-settings]
+```
 
 ### Useful CLI Flags
 
@@ -79,6 +87,7 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 Outputs:
+- `target\x86_64-pc-windows-msvc\release\Setup.exe` (native Win32 setup/uninstall wizard)
 - `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.14 MB` stripped, no UPX)
 - `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`0.31 MB` stripped, no UPX)
 

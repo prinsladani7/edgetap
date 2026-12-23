@@ -1,6 +1,7 @@
 pub mod config;
 pub mod events;
 pub mod gesture;
+pub mod icon;
 pub mod logging;
 
 #[cfg(windows)]

@@ -9,12 +9,21 @@ $ErrorActionPreference = 'Stop'
 Get-Process -Name 'edgetap' -ErrorAction SilentlyContinue | Stop-Process -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
-# Remove ONLY EdgeTap's own per-user Run entry.
+# Remove ONLY EdgeTap's own per-user Run and Installed Apps entries.
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 if (Get-ItemProperty -Path $runKey -Name 'EdgeTap' -ErrorAction SilentlyContinue) {
     Remove-ItemProperty -Path $runKey -Name 'EdgeTap'
     Write-Host "Removed HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap"
 }
+$unKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EdgeTap'
+if (Test-Path $unKey) {
+    Remove-Item -Recurse -Force $unKey
+    Write-Host "Removed HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\EdgeTap"
+}
+$desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'EdgeTap.lnk'
+if (Test-Path $desktopLnk) { Remove-Item -Force $desktopLnk }
+$startFolder = Join-Path ([Environment]::GetFolderPath('Programs')) 'EdgeTap'
+if (Test-Path $startFolder) { Remove-Item -Recurse -Force $startFolder }
 
 if (Test-Path $InstallDir) {
     Remove-Item -Recurse -Force $InstallDir

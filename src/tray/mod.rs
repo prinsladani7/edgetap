@@ -226,30 +226,9 @@ fn create_procedural_icon() -> Option<HICON> {
         return None;
     }
 
-    let pixels = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u32>(), (w * h) as usize) };
-    for y in 0..h {
-        for x in 0..w {
-            let in_pad = (2..=29).contains(&x) && (5..=26).contains(&y);
-            let is_border = in_pad && (x == 2 || x == 29 || y == 5 || y == 26);
-            let is_right_strip = (25..=28).contains(&x) && (9..=22).contains(&y);
-            let is_bottom_strip = (6..=23).contains(&x) && (22..=25).contains(&y);
-            let is_corner_dot = (5..=8).contains(&x) && (8..=11).contains(&y);
-
-            let argb: u32 = if !in_pad {
-                0x0000_0000
-            } else if is_border {
-                0xFF2B_B5A8 // teal border
-            } else if is_right_strip {
-                0xFF38_BDF8 // cyan volume strip
-            } else if is_bottom_strip {
-                0xFFF5_9E0B // amber brightness strip
-            } else if is_corner_dot {
-                0xFF5E_EAD4 // bright mint corner tap dot
-            } else {
-                0xFF0F_172A // dark slate surface
-            };
-            pixels[(y * w + x) as usize] = argb;
-        }
+    let src = crate::icon::generate_icon_bgra_top_down();
+    unsafe {
+        std::ptr::copy_nonoverlapping(src.as_ptr(), bits.cast::<u8>(), src.len());
     }
 
     let mask_bytes = vec![0u8; ((w / 8) * h) as usize];
