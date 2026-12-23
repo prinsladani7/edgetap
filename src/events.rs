@@ -271,6 +271,15 @@ pub struct SystemSnapshot {
     pub brightness_percent: Option<f32>,
 }
 
+/// Stepped relative gesture action emitted by optional Left/Top edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EdgeStepKind {
+    ScrollVertical,
+    ScrollHorizontal,
+    TabSwitch,
+    MediaSeek,
+}
+
 /// Pure output commands emitted by `GestureEngine`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GestureCommand {
@@ -281,6 +290,12 @@ pub enum GestureCommand {
     },
     SetBrightnessPercent {
         percent: f32,
+        source: InputSource,
+        timestamp_ms: u64,
+    },
+    StepEdge {
+        kind: EdgeStepKind,
+        steps: i32,
         source: InputSource,
         timestamp_ms: u64,
     },

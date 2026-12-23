@@ -15,6 +15,7 @@ pub struct ZoneMap {
     pub right_edge_ratio: f32,
     pub bottom_edge_ratio: f32,
     pub left_edge_ratio: f32,
+    pub top_edge_ratio: f32,
     pub corner_width_ratio: f32,
     pub corner_height_ratio: f32,
 }
@@ -25,6 +26,7 @@ impl From<&ZonesSection> for ZoneMap {
             right_edge_ratio: z.right_edge_ratio,
             bottom_edge_ratio: z.bottom_edge_ratio,
             left_edge_ratio: z.left_edge_ratio,
+            top_edge_ratio: z.top_edge_ratio,
             corner_width_ratio: z.corner_width_ratio,
             corner_height_ratio: z.corner_height_ratio,
         }
@@ -60,6 +62,9 @@ impl ZoneMap {
         if x <= self.left_edge_ratio {
             return Zone::Edge(Edge::Left);
         }
+        if y <= self.top_edge_ratio {
+            return Zone::Edge(Edge::Top);
+        }
 
         Zone::Center
     }
@@ -91,6 +96,7 @@ impl ZoneMap {
         let right_px = (screen_width * (self.right_edge_ratio * 0.15)).clamp(8.0, 28.0);
         let bottom_px = (screen_height * (self.bottom_edge_ratio * 0.15)).clamp(8.0, 28.0);
         let left_px = (screen_width * (self.left_edge_ratio * 0.15)).clamp(8.0, 28.0);
+        let top_px = (screen_height * (self.top_edge_ratio * 0.15)).clamp(8.0, 28.0);
         let corner_guard_px = 64.0;
 
         if y < corner_guard_px || y > screen_height - corner_guard_px {
@@ -106,6 +112,8 @@ impl ZoneMap {
             Zone::Edge(Edge::Bottom)
         } else if x <= left_px {
             Zone::Edge(Edge::Left)
+        } else if y <= top_px {
+            Zone::Edge(Edge::Top)
         } else {
             Zone::Center
         }

@@ -11,7 +11,14 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Shell::{
+    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 /// Reclaim cold startup/UI pages back to Windows so idle Working Set stays minimal.
 pub fn trim_working_set() {
@@ -141,15 +148,18 @@ impl BrightnessControl for LazyWmiBrightness {
 use windows::core::PCWSTR;
 
 use crate::actions::brightness::{BrightnessControl, WmiBrightness};
-use crate::actions::launch::SafeActionExecutor;
+use crate::actions::launch::{
+    SafeActionExecutor, send_media_seek, send_scroll_notches, send_tab_switch,
+};
 use crate::actions::volume::{CoreAudioVolume, VolumeControl};
 use crate::config::{
-    ActionConfig, BrightnessBackendKind, ConfigLoadReport, EdgeTapConfig, InputMode,
+    ActionConfig, BrightnessBackendKind, ConfigLoadReport, EdgeAction, EdgeTapConfig, InputMode,
     save_config_atomic,
 };
 use crate::diagnostics::{DiagnosticsInput, build_diagnostics_markdown, write_diagnostics_file};
 use crate::events::{
-    ActionResult, Corner, GestureCommand, InputEvent, ResetReason, SystemSnapshot, TapCount,
+    ActionResult, Corner, EdgeStepKind, GestureCommand, InputEvent, ResetReason, SystemSnapshot,
+    TapCount,
 };
 use crate::gesture::GestureEngine;
 use crate::input::adapter::InputAdapter;
@@ -299,13 +309,80 @@ pub fn set_autostart_enabled(enabled: bool, exe_path: &Path) -> Result<(), Strin
     result
 }
 
+/// Lightweight OSD notification pushed from worker threads without touching UI locks.
+#[derive(Debug, Clone)]
+pub struct OsdEvent {
+    pub label: String,
+    pub percent: Option<u8>,
+    /// COLORREF (0x00BBGGRR)
+    pub accent_rgb: u32,
+}
+
+type OsdHook = Arc<dyn Fn(OsdEvent) + Send + Sync>;
+
 enum ActionJob {
     SetVolume(f32),
     SetBrightness(u8),
+    StepEdge { kind: EdgeStepKind, steps: i32 },
     CornerTap { corner: Corner, tap_count: TapCount },
     RefreshDevices,
     ReloadExecutor(Box<EdgeTapConfig>),
     Shutdown,
+}
+
+/// Zero-polling check for fullscreen games/presentations or user-excluded foreground executables.
+/// Never logs process names or window titles (strictly compares basename in memory).
+fn is_suppressed_by_foreground(cfg: &EdgeTapConfig) -> bool {
+    if cfg.app.pause_in_fullscreen {
+        if let Ok(state) = unsafe { SHQueryUserNotificationState() } {
+            if matches!(
+                state,
+                QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_BUSY | QUNS_PRESENTATION_MODE
+            ) {
+                return true;
+            }
+        }
+    }
+    if cfg.app.excluded_apps.is_empty() {
+        return false;
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
+    let Ok(proc_h) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut buf = [0u16; 260];
+    let mut size = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            proc_h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+    }
+    .is_ok();
+    let _ = unsafe { CloseHandle(proc_h) };
+    if !ok || size == 0 {
+        return false;
+    }
+    let full = String::from_utf16_lossy(&buf[..size as usize]);
+    let base = Path::new(&full)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&full)
+        .to_ascii_lowercase();
+    cfg.app
+        .excluded_apps
+        .iter()
+        .any(|ex| ex.trim().eq_ignore_ascii_case(&base))
 }
 
 /// Runtime controller coordinating adapters, pure gesture engine, backend workers, config, and logs.
@@ -328,6 +405,7 @@ pub struct AppController {
     brightness: Option<Arc<dyn BrightnessControl>>,
     audio_lazy: Option<Arc<LazyCoreAudio>>,
     brightness_lazy: Option<Arc<LazyWmiBrightness>>,
+    osd_hook: Arc<Mutex<Option<OsdHook>>>,
     engine_thread: Option<JoinHandle<()>>,
     action_thread: Option<JoinHandle<()>>,
 }
@@ -372,16 +450,18 @@ impl AppController {
         let (action_tx, action_rx) = mpsc::sync_channel::<ActionJob>(ACTION_CHANNEL_BOUND);
 
         // Dedicated action worker thread (128 KB stack, bounded channel).
+        let osd_hook: Arc<Mutex<Option<OsdHook>>> = Arc::new(Mutex::new(None));
         let act_vol = volume.clone();
         let act_bri = brightness.clone();
         let act_cfg = cfg.clone();
         let act_log = logger.clone();
+        let act_osd = Arc::clone(&osd_hook);
         let action_thread = thread::Builder::new()
             .name("edgetap-actions".to_string())
             .stack_size(128 * 1024)
             .spawn(move || {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    action_worker_loop(action_rx, act_vol, act_bri, act_cfg, act_log);
+                    action_worker_loop(action_rx, act_vol, act_bri, act_cfg, act_log, act_osd);
                 }));
             })
             .map_err(|e| format!("failed to spawn action worker: {e}"))?;
@@ -439,6 +519,7 @@ impl AppController {
             brightness,
             audio_lazy: Some(audio_lazy),
             brightness_lazy: Some(brightness_lazy),
+            osd_hook,
             engine_thread: Some(engine_thread),
             action_thread: Some(action_thread),
         });
@@ -467,6 +548,24 @@ impl AppController {
         match self.input_status.lock() {
             Ok(g) => g.clone(),
             Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    pub fn set_osd_hook(&self, hook: Option<OsdHook>) {
+        *self.osd_hook.lock().unwrap_or_else(|p| p.into_inner()) = hook;
+    }
+
+    pub fn emit_osd(&self, event: OsdEvent) {
+        if !self.config().app.show_osd {
+            return;
+        }
+        let cb = self
+            .osd_hook
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(f) = cb {
+            f(event);
         }
     }
 
@@ -890,21 +989,24 @@ fn gesture_worker_loop(
                             snap: &mut SystemSnapshot,
                             last_vol: &mut Option<Instant>,
                             last_bri: &mut Option<Instant>| {
+        let extra = match edge {
+            crate::config::Edge::Left => cfg.extra_edges.left_action,
+            crate::config::Edge::Top => cfg.extra_edges.top_action,
+            _ => EdgeAction::None,
+        };
+        let wants_vol =
+            cfg.volume.enabled && (cfg.volume.edge == edge || extra == EdgeAction::Volume);
+        let wants_bri = cfg.brightness.enabled
+            && cfg.brightness.backend != BrightnessBackendKind::Disabled
+            && (cfg.brightness.edge == edge || extra == EdgeAction::Brightness);
         // Only wake lazy Core Audio / WMI backends when a finger actually begins inside that strip!
-        if cfg.volume.enabled
-            && cfg.volume.edge == edge
-            && !last_vol.is_some_and(|t| t.elapsed() < Duration::from_millis(400))
-        {
+        if wants_vol && !last_vol.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
             if let Some(v) = &volume {
                 snap.volume_percent = v.get_scalar().ok().map(|s| s * 100.0);
             }
             *last_vol = Some(Instant::now());
         }
-        if cfg.brightness.enabled
-            && cfg.brightness.backend != BrightnessBackendKind::Disabled
-            && cfg.brightness.edge == edge
-            && !last_bri.is_some_and(|t| t.elapsed() < Duration::from_millis(400))
-        {
+        if wants_bri && !last_bri.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
             if let Some(b) = &brightness {
                 snap.brightness_percent = b.get_current().ok().map(f32::from);
             }
@@ -941,6 +1043,10 @@ fn gesture_worker_loop(
                 }
                 match &ev {
                     InputEvent::Contact(c) if c.phase == crate::events::ContactPhase::Down => {
+                        if is_suppressed_by_foreground(&cur_cfg) {
+                            engine.reset();
+                            continue;
+                        }
                         if let Some((nx, ny)) = c.as_touchpad_normalized() {
                             if let crate::gesture::Zone::Edge(edge) = zones.classify(nx, ny) {
                                 refresh_for_edge(
@@ -963,6 +1069,10 @@ fn gesture_worker_loop(
                     } if cur_cfg.app.input_mode == InputMode::ScreenEdgeFallback
                         || cur_cfg.app.allow_screen_edge_auto_fallback =>
                     {
+                        if is_suppressed_by_foreground(&cur_cfg) {
+                            engine.reset();
+                            continue;
+                        }
                         if let crate::gesture::Zone::Edge(edge) =
                             zones.classify_screen_edge(*x, *y, *screen_width, *screen_height)
                         {
@@ -1032,6 +1142,14 @@ fn dispatch_commands(
                     dropped_actions.fetch_add(1, Ordering::Relaxed);
                 }
             }
+            GestureCommand::StepEdge { kind, steps, .. } => {
+                if action_tx
+                    .try_send(ActionJob::StepEdge { kind, steps })
+                    .is_err()
+                {
+                    dropped_actions.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             GestureCommand::CornerTap {
                 corner, tap_count, ..
             } => {
@@ -1057,7 +1175,21 @@ fn action_worker_loop(
     brightness: Option<Arc<dyn BrightnessControl>>,
     mut cfg: EdgeTapConfig,
     logger: LocalLogger,
+    osd_hook: Arc<Mutex<Option<OsdHook>>>,
 ) {
+    let send_osd = |cfg: &EdgeTapConfig, label: String, percent: Option<u8>, accent_rgb: u32| {
+        if !cfg.app.show_osd {
+            return;
+        }
+        let cb = osd_hook.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(f) = cb {
+            f(OsdEvent {
+                label,
+                percent,
+                accent_rgb,
+            });
+        }
+    };
     let mut executor = SafeActionExecutor::new(
         cfg.recognition.action_debounce_ms,
         &cfg.recognition.allowed_url_schemes,
@@ -1090,24 +1222,81 @@ fn action_worker_loop(
             }
             ActionJob::SetVolume(scalar) => {
                 if let Some(v) = &volume {
-                    if let Err(e) = v.set_scalar(scalar) {
-                        logger.warn("audio", &format!("SetVolume failed: {e}"));
+                    match v.set_scalar(scalar) {
+                        Ok(()) => send_osd(
+                            &cfg,
+                            "Volume".to_string(),
+                            Some((scalar.clamp(0.0, 1.0) * 100.0).round() as u8),
+                            0x00F8_BD38, // cyan #38BDF8
+                        ),
+                        Err(e) => logger.warn("audio", &format!("SetVolume failed: {e}")),
                     }
                 }
             }
             ActionJob::SetBrightness(pct) => {
                 if let Some(b) = &brightness {
-                    if let Err(e) = b.set_percent(pct) {
-                        logger.warn("brightness", &format!("SetBrightness failed: {e}"));
+                    match b.set_percent(pct) {
+                        Ok(rb) => send_osd(
+                            &cfg,
+                            "Brightness".to_string(),
+                            Some(rb),
+                            0x000B_9EF5, // amber #F59E0B
+                        ),
+                        Err(e) => logger.warn("brightness", &format!("SetBrightness failed: {e}")),
                     }
                 }
             }
+            ActionJob::StepEdge { kind, steps } => match kind {
+                EdgeStepKind::ScrollVertical => {
+                    let _ = send_scroll_notches(true, steps);
+                }
+                EdgeStepKind::ScrollHorizontal => {
+                    let _ = send_scroll_notches(false, steps);
+                }
+                EdgeStepKind::TabSwitch => {
+                    if send_tab_switch(steps) {
+                        send_osd(
+                            &cfg,
+                            if steps > 0 { "Next Tab" } else { "Prev Tab" }.to_string(),
+                            None,
+                            0x00F1_6663, // indigo #6366F1
+                        );
+                    }
+                }
+                EdgeStepKind::MediaSeek => {
+                    if send_media_seek(steps) {
+                        send_osd(
+                            &cfg,
+                            if steps > 0 {
+                                "Seek Forward"
+                            } else {
+                                "Seek Back"
+                            }
+                            .to_string(),
+                            None,
+                            0x005E_3FF4, // rose #F43F5E
+                        );
+                    }
+                }
+            },
             ActionJob::CornerTap { corner, tap_count } => {
                 let action: ActionConfig = cfg.actions.get(corner, tap_count).clone();
                 let res = executor.execute(&action);
                 match res {
                     ActionResult::Executed { action } => {
                         logger.info("action", &format!("Executed {action}"));
+                        let (lbl, col) = if action.starts_with("toggle_mic_mute(muted=true") {
+                            ("Mic Muted", 0x0026_26DC)
+                        } else if action.starts_with("toggle_mic_mute(muted=false") {
+                            ("Mic Live", 0x0081_B910)
+                        } else if action.starts_with("toggle_mute(muted=true") {
+                            ("Audio Muted", 0x0026_26DC)
+                        } else if action.starts_with("toggle_mute(muted=false") {
+                            ("Audio Unmuted", 0x00F8_BD38)
+                        } else {
+                            (action.as_str(), 0x00A6_B814)
+                        };
+                        send_osd(&cfg, lbl.to_string(), None, col);
                     }
                     ActionResult::Skipped { reason } => {
                         logger.info("action", &format!("Skipped ({reason})"));

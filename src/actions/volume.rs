@@ -4,7 +4,8 @@ use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender,
+    IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eCommunications, eConsole,
+    eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{
@@ -31,6 +32,11 @@ pub trait VolumeControl: Send + Sync {
         self.set_muted(next)?;
         Ok(next)
     }
+    fn toggle_mic_mute(&self) -> Result<bool, BackendError> {
+        Err(BackendError::Unavailable(
+            "microphone mute unsupported by mock backend".into(),
+        ))
+    }
     fn endpoint_name(&self) -> Result<String, BackendError>;
     fn refresh_endpoint(&self) -> Result<(), BackendError> {
         Ok(())
@@ -43,6 +49,7 @@ enum VolumeReq {
     IsMuted(Sender<Result<bool, BackendError>>),
     SetMuted(bool, Sender<Result<(), BackendError>>),
     ToggleMute(Sender<Result<bool, BackendError>>),
+    ToggleMicMute(Sender<Result<bool, BackendError>>),
     GetName(Sender<Result<String, BackendError>>),
     Refresh(Sender<Result<(), BackendError>>),
     Shutdown,
@@ -125,6 +132,14 @@ impl VolumeControl for CoreAudioVolume {
         let (rtx, rrx) = mpsc::channel();
         self.tx
             .send(VolumeReq::ToggleMute(rtx))
+            .map_err(|_| BackendError::WorkerClosed)?;
+        rrx.recv().map_err(|_| BackendError::WorkerClosed)?
+    }
+
+    fn toggle_mic_mute(&self) -> Result<bool, BackendError> {
+        let (rtx, rrx) = mpsc::channel();
+        self.tx
+            .send(VolumeReq::ToggleMicMute(rtx))
             .map_err(|_| BackendError::WorkerClosed)?;
         rrx.recv().map_err(|_| BackendError::WorkerClosed)?
     }
@@ -353,6 +368,42 @@ fn volume_worker_loop(
                     })?;
                     Ok(next)
                 });
+                let _ = reply.send(res);
+            }
+            VolumeReq::ToggleMicMute(reply) => {
+                // Toggle default capture (microphone) endpoint without disturbing render cache.
+                let res = (|| -> Result<bool, BackendError> {
+                    let dev = unsafe {
+                        state
+                            .enumerator
+                            .GetDefaultAudioEndpoint(eCapture, eCommunications)
+                    }
+                    .or_else(|_| unsafe {
+                        state.enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
+                    })
+                    .map_err(|e| {
+                        BackendError::Unavailable(format!("no default microphone endpoint: {e}"))
+                    })?;
+                    let vol: IAudioEndpointVolume = unsafe { dev.Activate(CLSCTX_ALL, None) }
+                        .map_err(|e| BackendError::Platform {
+                            code: e.code().0,
+                            context: format!("Activate(Mic IAudioEndpointVolume): {e}"),
+                        })?;
+                    let current = unsafe { vol.GetMute() }.map(|b| b.as_bool()).map_err(|e| {
+                        BackendError::Platform {
+                            code: e.code().0,
+                            context: format!("Mic GetMute: {e}"),
+                        }
+                    })?;
+                    let next = !current;
+                    unsafe { vol.SetMute(next, std::ptr::null()) }.map_err(|e| {
+                        BackendError::Platform {
+                            code: e.code().0,
+                            context: format!("Mic SetMute: {e}"),
+                        }
+                    })?;
+                    Ok(next)
+                })();
                 let _ = reply.send(res);
             }
             VolumeReq::GetName(reply) => {

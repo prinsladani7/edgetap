@@ -13,6 +13,12 @@ schema_version = 1
 start_enabled = true
 start_with_windows = false
 show_notifications = true
+# Lightweight click-through native Win32 floating OSD feedback pill (auto-hides after 900 ms)
+show_osd = true
+# Auto-pause gestures when a fullscreen game, video, or presentation is active
+pause_in_fullscreen = true
+# Optional foreground executable basenames to ignore (case-insensitive, never logged)
+excluded_apps = []
 # ptp_preferred | ptp_raw_input | ptp_wm_pointer | screen_edge_fallback | disabled
 input_mode = "ptp_preferred"
 # When true, if no verified touchpad adapter is available under `ptp_preferred`,
@@ -25,8 +31,19 @@ pause_hotkey = "none"
 right_edge_ratio = 0.12
 bottom_edge_ratio = 0.12
 left_edge_ratio = 0.12
+top_edge_ratio = 0.12
 corner_width_ratio = 0.18
 corner_height_ratio = 0.18
+
+[extra_edges]
+# Optional slide actions for Left and Top edges:
+# none | volume | brightness | scroll_vertical | scroll_horizontal | tab_switch | media_seek
+left_action = "none"
+top_action = "none"
+left_invert = false
+top_invert = false
+# Normalized movement per scroll/tab/seek step (0.02..0.25)
+step_ratio = 0.06
 
 [volume]
 enabled = true

@@ -1,7 +1,7 @@
-use crate::config::{Axis, BrightnessBackendKind, Edge, EdgeTapConfig};
+use crate::config::{Axis, BrightnessBackendKind, Edge, EdgeAction, EdgeTapConfig};
 use crate::events::{
-    ContactPhase, ContactSample, CoordinateSpace, GestureCommand, InputEvent, InputSource,
-    SystemSnapshot,
+    ContactPhase, ContactSample, CoordinateSpace, EdgeStepKind, GestureCommand, InputEvent,
+    InputSource, SystemSnapshot,
 };
 use crate::gesture::taps::{TapConfig, TapResolver};
 use crate::gesture::zones::{Zone, ZoneMap};
@@ -10,6 +10,7 @@ use crate::gesture::zones::{Zone, ZoneMap};
 enum SlideKind {
     Volume,
     Brightness,
+    Step(EdgeStepKind),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -21,6 +22,7 @@ struct SlideState {
     axis: Axis,
     positive_direction_increases: bool,
     percent_per_pad_ratio: f32,
+    step_ratio: f32,
     min_percent: f32,
     max_percent: f32,
     update_interval_ms: u64,
@@ -30,6 +32,7 @@ struct SlideState {
     activated: bool,
     last_write_ms: Option<u64>,
     last_emitted_rounded: Option<i32>,
+    last_emitted_step: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +93,8 @@ impl GestureEngine {
                 SlideKind::Volume => "VolumeCandidate",
                 SlideKind::Brightness if s.activated => "TrackingBrightness",
                 SlideKind::Brightness => "BrightnessCandidate",
+                SlideKind::Step(_) if s.activated => "TrackingEdgeStep",
+                SlideKind::Step(_) => "EdgeStepCandidate",
             },
             EngineState::IgnoredContact => "IgnoredContact",
             EngineState::Idle => self.taps.state_name(),
@@ -433,32 +438,136 @@ impl GestureEngine {
         ny: f32,
         snapshot: SystemSnapshot,
     ) -> Option<SlideState> {
+        let extra = match edge {
+            Edge::Left => Some((
+                self.cfg.extra_edges.left_action,
+                Axis::Vertical,
+                !self.cfg.extra_edges.left_invert,
+            )),
+            Edge::Top => Some((
+                self.cfg.extra_edges.top_action,
+                Axis::Horizontal,
+                !self.cfg.extra_edges.top_invert,
+            )),
+            _ => None,
+        };
+
+        let make_percent_slide = |kind: SlideKind,
+                                  axis: Axis,
+                                  pos_inc: bool,
+                                  rate: f32,
+                                  min_p: u8,
+                                  max_p: u8,
+                                  hz: u32,
+                                  baseline: f32| {
+            SlideState {
+                kind,
+                source,
+                contact_id,
+                edge,
+                axis,
+                positive_direction_increases: pos_inc,
+                percent_per_pad_ratio: rate,
+                step_ratio: self.cfg.extra_edges.step_ratio.clamp(0.02, 0.25),
+                min_percent: f32::from(min_p),
+                max_percent: f32::from(max_p),
+                update_interval_ms: (1000 / u64::from(hz.max(1))).max(1),
+                start_x: nx,
+                start_y: ny,
+                baseline_percent: baseline.clamp(f32::from(min_p), f32::from(max_p)),
+                activated: false,
+                last_write_ms: None,
+                last_emitted_rounded: None,
+                last_emitted_step: 0,
+            }
+        };
+
+        if let Some((action, axis, pos_inc)) = extra {
+            match action {
+                EdgeAction::Volume if self.cfg.volume.enabled => {
+                    let b = snapshot.volume_percent?;
+                    if b.is_finite() {
+                        return Some(make_percent_slide(
+                            SlideKind::Volume,
+                            axis,
+                            pos_inc,
+                            self.cfg.volume.percent_per_pad_ratio,
+                            self.cfg.volume.minimum_percent,
+                            self.cfg.volume.maximum_percent,
+                            self.cfg.volume.update_hz,
+                            b,
+                        ));
+                    }
+                }
+                EdgeAction::Brightness
+                    if self.cfg.brightness.enabled
+                        && self.cfg.brightness.backend != BrightnessBackendKind::Disabled =>
+                {
+                    let b = snapshot.brightness_percent?;
+                    if b.is_finite() {
+                        return Some(make_percent_slide(
+                            SlideKind::Brightness,
+                            axis,
+                            pos_inc,
+                            self.cfg.brightness.percent_per_pad_ratio,
+                            self.cfg.brightness.minimum_percent,
+                            self.cfg.brightness.maximum_percent,
+                            self.cfg.brightness.update_hz,
+                            b,
+                        ));
+                    }
+                }
+                EdgeAction::ScrollVertical
+                | EdgeAction::ScrollHorizontal
+                | EdgeAction::TabSwitch
+                | EdgeAction::MediaSeek => {
+                    let step_kind = match action {
+                        EdgeAction::ScrollVertical => EdgeStepKind::ScrollVertical,
+                        EdgeAction::ScrollHorizontal => EdgeStepKind::ScrollHorizontal,
+                        EdgeAction::TabSwitch => EdgeStepKind::TabSwitch,
+                        EdgeAction::MediaSeek => EdgeStepKind::MediaSeek,
+                        _ => unreachable!(),
+                    };
+                    return Some(SlideState {
+                        kind: SlideKind::Step(step_kind),
+                        source,
+                        contact_id,
+                        edge,
+                        axis,
+                        positive_direction_increases: pos_inc,
+                        percent_per_pad_ratio: 100.0,
+                        step_ratio: self.cfg.extra_edges.step_ratio.clamp(0.02, 0.25),
+                        min_percent: 0.0,
+                        max_percent: 100.0,
+                        update_interval_ms: 40,
+                        start_x: nx,
+                        start_y: ny,
+                        baseline_percent: 0.0,
+                        activated: false,
+                        last_write_ms: None,
+                        last_emitted_rounded: None,
+                        last_emitted_step: 0,
+                    });
+                }
+                _ => {}
+            }
+        }
+
         if self.cfg.volume.enabled && self.cfg.volume.edge == edge {
             let baseline = snapshot.volume_percent?;
             if !baseline.is_finite() {
                 return None;
             }
-            return Some(SlideState {
-                kind: SlideKind::Volume,
-                source,
-                contact_id,
-                edge,
-                axis: self.cfg.volume.axis,
-                positive_direction_increases: self.cfg.volume.up_increases,
-                percent_per_pad_ratio: self.cfg.volume.percent_per_pad_ratio,
-                min_percent: f32::from(self.cfg.volume.minimum_percent),
-                max_percent: f32::from(self.cfg.volume.maximum_percent),
-                update_interval_ms: (1000 / u64::from(self.cfg.volume.update_hz.max(1))).max(1),
-                start_x: nx,
-                start_y: ny,
-                baseline_percent: baseline.clamp(
-                    f32::from(self.cfg.volume.minimum_percent),
-                    f32::from(self.cfg.volume.maximum_percent),
-                ),
-                activated: false,
-                last_write_ms: None,
-                last_emitted_rounded: None,
-            });
+            return Some(make_percent_slide(
+                SlideKind::Volume,
+                self.cfg.volume.axis,
+                self.cfg.volume.up_increases,
+                self.cfg.volume.percent_per_pad_ratio,
+                self.cfg.volume.minimum_percent,
+                self.cfg.volume.maximum_percent,
+                self.cfg.volume.update_hz,
+                baseline,
+            ));
         }
 
         if self.cfg.brightness.enabled
@@ -469,27 +578,16 @@ impl GestureEngine {
             if !baseline.is_finite() {
                 return None;
             }
-            return Some(SlideState {
-                kind: SlideKind::Brightness,
-                source,
-                contact_id,
-                edge,
-                axis: self.cfg.brightness.axis,
-                positive_direction_increases: self.cfg.brightness.right_increases,
-                percent_per_pad_ratio: self.cfg.brightness.percent_per_pad_ratio,
-                min_percent: f32::from(self.cfg.brightness.minimum_percent),
-                max_percent: f32::from(self.cfg.brightness.maximum_percent),
-                update_interval_ms: (1000 / u64::from(self.cfg.brightness.update_hz.max(1))).max(1),
-                start_x: nx,
-                start_y: ny,
-                baseline_percent: baseline.clamp(
-                    f32::from(self.cfg.brightness.minimum_percent),
-                    f32::from(self.cfg.brightness.maximum_percent),
-                ),
-                activated: false,
-                last_write_ms: None,
-                last_emitted_rounded: None,
-            });
+            return Some(make_percent_slide(
+                SlideKind::Brightness,
+                self.cfg.brightness.axis,
+                self.cfg.brightness.right_increases,
+                self.cfg.brightness.percent_per_pad_ratio,
+                self.cfg.brightness.minimum_percent,
+                self.cfg.brightness.maximum_percent,
+                self.cfg.brightness.update_hz,
+                baseline,
+            ));
         }
 
         None
@@ -530,6 +628,23 @@ fn step_slide(
         0.0
     };
 
+    if let SlideKind::Step(step_kind) = slide.kind {
+        let step_ratio = slide.step_ratio.max(0.02);
+        let step_idx = (effective / step_ratio).trunc() as i32;
+        let delta = step_idx - slide.last_emitted_step;
+        if delta == 0 {
+            return None;
+        }
+        slide.last_emitted_step = step_idx;
+        slide.last_write_ms = Some(now_ms);
+        return Some(GestureCommand::StepEdge {
+            kind: step_kind,
+            steps: delta,
+            source: slide.source,
+            timestamp_ms: now_ms,
+        });
+    }
+
     let target = (slide.baseline_percent + effective * slide.percent_per_pad_ratio)
         .clamp(slide.min_percent, slide.max_percent);
     let rounded = target.round() as i32;
@@ -561,6 +676,7 @@ fn step_slide(
             source: slide.source,
             timestamp_ms: now_ms,
         },
+        SlideKind::Step(_) => unreachable!(),
     })
 }
 

@@ -1,13 +1,15 @@
-//! Professional Native Win32 System Tray Icon, Popup Menu & Settings Window (Windows 11).
+//! Professional Native Win32 System Tray Icon, Popup Menu, Floating OSD & Settings Window (Windows 11).
 //!
 //! - Zero webviews, zero Tauri/Electron, zero external UI frameworks.
 //! - Per-Monitor DPI Awareness V2 + Common Controls v6 manifest (modern crisp controls).
-//! - Live pure-GDI visual touchpad zone preview updating in real time as ratios change.
+//! - Live pure-GDI 4-edge touchpad zone preview updating in real time as ratios & edge actions change.
 //! - Preserves custom TOML actions (never silently overwrites `open_url` or custom `launch_app`).
 //! - Destroys Settings HWNDs/GDI objects on close and trims working set to keep idle RAM minimal.
 
+pub mod osd;
+
 use std::ffi::c_void;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -24,6 +26,10 @@ use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
     GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey,
+    UnregisterHotKey,
+};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW, ShellExecuteW,
@@ -39,18 +45,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
     WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_NULL, WM_PAINT, WM_POWERBROADCAST,
-    WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_NULL, WM_PAINT,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WNDCLASSW, WS_BORDER, WS_CAPTION,
+    WS_CHILD, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::PCWSTR;
 
-use crate::app::{AppController, is_autostart_enabled, set_autostart_enabled, trim_working_set};
-use crate::config::{ActionConfig, EdgeTapConfig, HotkeyPreset, InputMode};
+use crate::app::{
+    AppController, OsdEvent, is_autostart_enabled, set_autostart_enabled, trim_working_set,
+};
+use crate::config::{
+    ActionConfig, EdgeAction, EdgeTapConfig, HotkeyPreset, InputMode, PauseHotkey,
+};
 use crate::events::{Corner, TapCount};
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
+const WM_OSD_NOTIFY: u32 = WM_APP + 2;
 const TRAY_ICON_ID: u32 = 1001;
+const PAUSE_HOTKEY_ID: i32 = 5001;
+
+static PENDING_OSD: OnceLock<Mutex<Option<OsdEvent>>> = OnceLock::new();
 
 // Modern Windows 11 color palette (COLORREF is 0x00BBGGRR)
 const COL_HEADER_BG: COLORREF = COLORREF(0x002A_170F); // #0F172A deep slate
@@ -67,6 +81,9 @@ const COL_STATUS_ERR: COLORREF = COLORREF(0x0026_26DC); // #DC2626 crimson
 const COL_PAD_BG: COLORREF = COLORREF(0x003B_291E); // #1E293B touchpad surface
 const COL_VOL_FILL: COLORREF = COLORREF(0x00F8_BD38); // #38BDF8 cyan volume strip
 const COL_BRI_FILL: COLORREF = COLORREF(0x000B_9EF5); // #F59E0B amber brightness strip
+const COL_SCROLL_FILL: COLORREF = COLORREF(0x00F6_5C8B); // #8B5CF6 violet scroll strip
+const COL_TAB_FILL: COLORREF = COLORREF(0x00F1_6663); // #6366F1 indigo tab switch strip
+const COL_SEEK_FILL: COLORREF = COLORREF(0x005E_3FF4); // #F43F5E rose media seek strip
 const COL_CORNER_FILL: COLORREF = COLORREF(0x0081_B910); // #10B981 mint corner zones
 
 // Tray menu command IDs
@@ -95,15 +112,20 @@ const ID_BTN_DIAG: usize = 3006;
 const ID_ED_RIGHT: usize = 3010;
 const ID_ED_BOTTOM: usize = 3011;
 const ID_ED_CORNER: usize = 3012;
+const ID_ED_LEFT: usize = 3013;
+const ID_ED_TOP: usize = 3014;
 const ID_CHK_PAUSE: usize = 3020;
 const ID_CHK_AUTOSTART: usize = 3021;
 const ID_CHK_VOL: usize = 3022;
 const ID_CHK_BRI: usize = 3023;
+const ID_CMB_LEFT_ACT: usize = 3030;
+const ID_CMB_TOP_ACT: usize = 3031;
 
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_SETCURSEL: u32 = 0x014E;
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_DELETESTRING: u32 = 0x0144;
+const CBN_SELCHANGE: usize = 1;
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 const BST_CHECKED: usize = 1;
@@ -115,17 +137,81 @@ const IMAGE_ICON: usize = 1;
 const SS_ICON: u32 = 0x0000_0003;
 const COL_DISABLED_STRIP: COLORREF = COLORREF(0x0069_5547); // muted slate when disabled
 
+const EDGE_ACTION_LABELS: &[&str] = &[
+    "Disabled",
+    "Volume",
+    "Brightness",
+    "Scroll (Vertical)",
+    "Scroll (Horizontal)",
+    "Switch Tabs",
+    "Media Seek",
+];
+
+fn edge_action_to_idx(a: EdgeAction) -> usize {
+    match a {
+        EdgeAction::None => 0,
+        EdgeAction::Volume => 1,
+        EdgeAction::Brightness => 2,
+        EdgeAction::ScrollVertical => 3,
+        EdgeAction::ScrollHorizontal => 4,
+        EdgeAction::TabSwitch => 5,
+        EdgeAction::MediaSeek => 6,
+    }
+}
+
+fn idx_to_edge_action(i: usize) -> EdgeAction {
+    match i {
+        1 => EdgeAction::Volume,
+        2 => EdgeAction::Brightness,
+        3 => EdgeAction::ScrollVertical,
+        4 => EdgeAction::ScrollHorizontal,
+        5 => EdgeAction::TabSwitch,
+        6 => EdgeAction::MediaSeek,
+        _ => EdgeAction::None,
+    }
+}
+
+fn edge_action_color(a: EdgeAction) -> COLORREF {
+    match a {
+        EdgeAction::None => COL_DISABLED_STRIP,
+        EdgeAction::Volume => COL_VOL_FILL,
+        EdgeAction::Brightness => COL_BRI_FILL,
+        EdgeAction::ScrollVertical | EdgeAction::ScrollHorizontal => COL_SCROLL_FILL,
+        EdgeAction::TabSwitch => COL_TAB_FILL,
+        EdgeAction::MediaSeek => COL_SEEK_FILL,
+    }
+}
+
+const PAUSE_HOTKEY_LABELS: &[&str] = &[
+    "Hotkey: None",
+    "Pause: Ctrl+Alt+P",
+    "Pause: Ctrl+Alt+Shift+E",
+];
+
 const ACTION_PRESET_LABELS: &[&str] = &[
     "None",
-    "Toggle Mute",
+    "Toggle Speaker Mute",
+    "Toggle Microphone Mute",
     "Media Play/Pause",
+    "Lock PC (Windows Lock)",
     "Launch Notepad",
     "Launch Calculator",
-    "Hotkey: Win+Shift+S",
-    "Hotkey: Ctrl+Shift+Esc",
-    "Hotkey: Win+D",
-    "Hotkey: Win+E",
+    "Hotkey: Win+Shift+S (Snip)",
+    "Hotkey: Ctrl+Shift+Esc (Task Mgr)",
+    "Hotkey: Win+D (Desktop)",
+    "Hotkey: Win+E (Explorer)",
+    "Hotkey: Win+Tab (Task View)",
+    "Hotkey: Win+V (Clipboard)",
+    "Hotkey: Win+. (Emoji)",
     "Hotkey: Alt+Tab",
+    "Hotkey: Ctrl+Shift+Tab (Prev Tab)",
+    "Hotkey: Ctrl+Tab (Next Tab)",
+    "Hotkey: Ctrl+W (Close Tab)",
+    "Hotkey: Ctrl+Shift+T (Reopen Tab)",
+    "Hotkey: Ctrl+Win+Left (Prev Desk)",
+    "Hotkey: Ctrl+Win+Right (Next Desk)",
+    "Hotkey: Ctrl++ (Zoom In)",
+    "Hotkey: Ctrl+- (Zoom Out)",
     "Hotkey: Volume Mute",
     "Hotkey: Media Next",
     "Hotkey: Media Prev",
@@ -136,44 +222,79 @@ fn action_to_preset_index(action: &ActionConfig) -> Option<usize> {
     match action {
         ActionConfig::None => Some(0),
         ActionConfig::ToggleMute => Some(1),
-        ActionConfig::MediaPlayPause => Some(2),
+        ActionConfig::ToggleMicMute => Some(2),
+        ActionConfig::MediaPlayPause => Some(3),
+        ActionConfig::LockScreen => Some(4),
         ActionConfig::LaunchApp { exe, args }
             if exe.eq_ignore_ascii_case("notepad.exe") && args.is_empty() =>
         {
-            Some(3)
+            Some(5)
         }
         ActionConfig::LaunchApp { exe, args }
             if exe.eq_ignore_ascii_case("calc.exe") && args.is_empty() =>
         {
-            Some(4)
+            Some(6)
         }
         ActionConfig::RunHotkey {
             preset: HotkeyPreset::WinShiftS,
-        } => Some(5),
-        ActionConfig::RunHotkey {
-            preset: HotkeyPreset::CtrlShiftEsc,
-        } => Some(6),
-        ActionConfig::RunHotkey {
-            preset: HotkeyPreset::WinD,
         } => Some(7),
         ActionConfig::RunHotkey {
-            preset: HotkeyPreset::WinE,
+            preset: HotkeyPreset::CtrlShiftEsc,
         } => Some(8),
         ActionConfig::RunHotkey {
-            preset: HotkeyPreset::AltTab,
+            preset: HotkeyPreset::WinD,
         } => Some(9),
         ActionConfig::RunHotkey {
-            preset: HotkeyPreset::VolumeMute,
+            preset: HotkeyPreset::WinE,
         } => Some(10),
         ActionConfig::RunHotkey {
-            preset: HotkeyPreset::MediaNext,
+            preset: HotkeyPreset::TaskView,
         } => Some(11),
         ActionConfig::RunHotkey {
-            preset: HotkeyPreset::MediaPrev,
+            preset: HotkeyPreset::ClipboardHistory,
         } => Some(12),
         ActionConfig::RunHotkey {
-            preset: HotkeyPreset::MediaStop,
+            preset: HotkeyPreset::EmojiPicker,
         } => Some(13),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::AltTab,
+        } => Some(14),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::PrevTab,
+        } => Some(15),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::NextTab,
+        } => Some(16),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::CloseTab,
+        } => Some(17),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::ReopenTab,
+        } => Some(18),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::PrevDesktop,
+        } => Some(19),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::NextDesktop,
+        } => Some(20),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::ZoomIn,
+        } => Some(21),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::ZoomOut,
+        } => Some(22),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::VolumeMute,
+        } => Some(23),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaNext,
+        } => Some(24),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaPrev,
+        } => Some(25),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaStop,
+        } => Some(26),
         _ => None, // Custom action — preserved via extra "Custom: ..." entry!
     }
 }
@@ -182,40 +303,75 @@ fn preset_index_to_action(idx: usize) -> Option<ActionConfig> {
     match idx {
         0 => Some(ActionConfig::None),
         1 => Some(ActionConfig::ToggleMute),
-        2 => Some(ActionConfig::MediaPlayPause),
-        3 => Some(ActionConfig::LaunchApp {
+        2 => Some(ActionConfig::ToggleMicMute),
+        3 => Some(ActionConfig::MediaPlayPause),
+        4 => Some(ActionConfig::LockScreen),
+        5 => Some(ActionConfig::LaunchApp {
             exe: "notepad.exe".to_string(),
             args: Vec::new(),
         }),
-        4 => Some(ActionConfig::LaunchApp {
+        6 => Some(ActionConfig::LaunchApp {
             exe: "calc.exe".to_string(),
             args: Vec::new(),
         }),
-        5 => Some(ActionConfig::RunHotkey {
+        7 => Some(ActionConfig::RunHotkey {
             preset: HotkeyPreset::WinShiftS,
         }),
-        6 => Some(ActionConfig::RunHotkey {
+        8 => Some(ActionConfig::RunHotkey {
             preset: HotkeyPreset::CtrlShiftEsc,
         }),
-        7 => Some(ActionConfig::RunHotkey {
+        9 => Some(ActionConfig::RunHotkey {
             preset: HotkeyPreset::WinD,
         }),
-        8 => Some(ActionConfig::RunHotkey {
+        10 => Some(ActionConfig::RunHotkey {
             preset: HotkeyPreset::WinE,
         }),
-        9 => Some(ActionConfig::RunHotkey {
-            preset: HotkeyPreset::AltTab,
-        }),
-        10 => Some(ActionConfig::RunHotkey {
-            preset: HotkeyPreset::VolumeMute,
-        }),
         11 => Some(ActionConfig::RunHotkey {
-            preset: HotkeyPreset::MediaNext,
+            preset: HotkeyPreset::TaskView,
         }),
         12 => Some(ActionConfig::RunHotkey {
-            preset: HotkeyPreset::MediaPrev,
+            preset: HotkeyPreset::ClipboardHistory,
         }),
         13 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::EmojiPicker,
+        }),
+        14 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::AltTab,
+        }),
+        15 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::PrevTab,
+        }),
+        16 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::NextTab,
+        }),
+        17 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::CloseTab,
+        }),
+        18 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::ReopenTab,
+        }),
+        19 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::PrevDesktop,
+        }),
+        20 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::NextDesktop,
+        }),
+        21 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::ZoomIn,
+        }),
+        22 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::ZoomOut,
+        }),
+        23 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::VolumeMute,
+        }),
+        24 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaNext,
+        }),
+        25 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaPrev,
+        }),
+        26 => Some(ActionConfig::RunHotkey {
             preset: HotkeyPreset::MediaStop,
         }),
         _ => None, // Custom item selected -> keep existing ActionConfig untouched!
@@ -230,16 +386,27 @@ struct SettingsHandles {
     inline_status_tone: u8, // 0 = neutral muted, 1 = success green, 2 = error red
     chk_vol: HWND,
     chk_bri: HWND,
+    chk_inv_vol: HWND,
+    chk_inv_bri: HWND,
+    chk_fullscreen: HWND,
+    chk_osd: HWND,
     chk_auto_fb: HWND,
     chk_pause: HWND,
     chk_autostart: HWND,
     cmb_mode: HWND,
+    cmb_pause_hk: HWND,
+    cmb_left_act: HWND,
+    cmb_top_act: HWND,
+    ed_left: HWND,
+    ed_top: HWND,
     ed_right: HWND,
     ed_bottom: HWND,
     ed_corner: HWND,
     ed_deadzone: HWND,
     ed_tap_dur: HWND,
     ed_tap_int: HWND,
+    ed_vol_sens: HWND,
+    ed_bri_sens: HWND,
     cmb_actions: [HWND; 8],
     has_custom_slot: [bool; 8],
     // Owned GDI handles destroyed cleanly with the Settings window.
@@ -250,12 +417,16 @@ struct SettingsHandles {
     font_bold: HFONT,
     font_reg: HFONT,
     font_small: HFONT,
-    // Preview state (fractions 0.03..0.35) updated live on EN_CHANGE & toggle checkboxes.
+    // Preview state updated live on EN_CHANGE / toggle / dropdown changes.
+    prev_left: f32,
+    prev_top: f32,
     prev_right: f32,
     prev_bottom: f32,
     prev_corner: f32,
     prev_vol_enabled: bool,
     prev_bri_enabled: bool,
+    prev_left_act: EdgeAction,
+    prev_top_act: EdgeAction,
     initial_corner_text: String,
 }
 
@@ -777,7 +948,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
 
     let dpi = unsafe { GetDpiForSystem() }.max(96);
     let style = WS_CAPTION | WS_SYSMENU;
-    let (win_w, win_h) = calc_window_size_for_client(768, 526, style, dpi);
+    let (win_w, win_h) = calc_window_size_for_client(820, 620, style, dpi);
     let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
     let init_x = ((scr_w - win_w) / 2).max(16);
@@ -871,10 +1042,10 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         font_title,
     );
     let header_mode_lbl = make_ctrl(
-        hwnd, dpi, "STATIC", "", base, 64, 41, 670, 18, 0, font_small,
+        hwnd, dpi, "STATIC", "", base, 64, 41, 720, 18, 0, font_small,
     );
 
-    // Left column: live touchpad preview caption + quick controls underneath
+    // Left column: live 4-edge touchpad preview + toggles
     let _ = make_ctrl(
         hwnd,
         dpi,
@@ -882,23 +1053,36 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "LIVE TOUCHPAD ZONE MAP",
         base,
         22,
-        88,
-        260,
+        86,
+        274,
         18,
         0,
         font_bold,
     );
-    // Preview rect itself is painted in WM_PAINT at (22, 110, 260, 152).
+    // Preview rect itself is painted in WM_PAINT at (22, 108, 274, 156).
     let _ = make_ctrl(
         hwnd,
         dpi,
         "STATIC",
-        "Mint: Corners  |  Cyan: Volume  |  Amber: Brightness",
+        "Corners: Mint  |  Vol: Cyan  |  Bri: Amber",
         base,
         22,
         270,
-        270,
-        18,
+        280,
+        16,
+        0,
+        font_small,
+    );
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Scroll: Violet  |  Tabs: Indigo  |  Seek: Rose",
+        base,
+        22,
+        287,
+        280,
+        16,
         0,
         font_small,
     );
@@ -910,9 +1094,9 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "Pause all gestures",
         base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
         22,
-        304,
-        240,
-        22,
+        312,
+        260,
+        21,
         ID_CHK_PAUSE,
         font_reg,
     );
@@ -920,12 +1104,12 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         hwnd,
         dpi,
         "BUTTON",
-        "Enable right-edge volume slide",
+        "Right-edge volume slide",
         base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
         22,
-        329,
-        250,
-        22,
+        335,
+        260,
+        21,
         ID_CHK_VOL,
         font_reg,
     );
@@ -933,13 +1117,65 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         hwnd,
         dpi,
         "BUTTON",
-        "Enable bottom-edge brightness slide",
+        "Bottom-edge brightness slide",
         base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
         22,
-        354,
-        260,
-        22,
+        358,
+        265,
+        21,
         ID_CHK_BRI,
+        font_reg,
+    );
+    let chk_inv_vol = make_ctrl(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Invert volume direction",
+        base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+        22,
+        381,
+        260,
+        21,
+        0,
+        font_reg,
+    );
+    let chk_inv_bri = make_ctrl(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Invert brightness direction",
+        base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+        22,
+        404,
+        260,
+        21,
+        0,
+        font_reg,
+    );
+    let chk_fullscreen = make_ctrl(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Auto-pause in fullscreen apps/games",
+        base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+        22,
+        427,
+        275,
+        21,
+        0,
+        font_reg,
+    );
+    let chk_osd = make_ctrl(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Show floating OSD feedback pill",
+        base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+        22,
+        450,
+        275,
+        21,
+        0,
         font_reg,
     );
     let chk_autostart = make_ctrl(
@@ -949,9 +1185,9 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "Start EdgeTap with Windows",
         base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
         22,
-        379,
-        250,
-        22,
+        473,
+        260,
+        21,
         ID_CHK_AUTOSTART,
         font_reg,
     );
@@ -962,9 +1198,9 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "Auto screen-edge fallback if no PTP",
         base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
         22,
-        404,
-        260,
-        22,
+        496,
+        275,
+        21,
         0,
         font_reg,
     );
@@ -977,8 +1213,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "Test Volume",
         base | WS_TABSTOP.0,
         22,
-        434,
-        124,
+        526,
+        130,
         27,
         ID_BTN_TEST_VOL,
         font_reg,
@@ -989,16 +1225,16 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "BUTTON",
         "Test Brightness",
         base | WS_TABSTOP.0,
-        156,
-        434,
-        126,
+        166,
+        526,
+        130,
         27,
         ID_BTN_TEST_BRI,
         font_reg,
     );
 
-    // Right column: Input Mode, Zones/Timings, Corner Actions
-    let rx = 310i32;
+    // Right column: Input Mode, Pause Hotkey, Zones/Timings, Extra Edges & Corner Actions
+    let rx = 328i32;
     let _ = make_ctrl(
         hwnd,
         dpi,
@@ -1006,7 +1242,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "INPUT MODE && CALIBRATION",
         base,
         rx,
-        88,
+        86,
         320,
         18,
         0,
@@ -1019,8 +1255,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "",
         base | WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
         rx,
-        110,
-        434,
+        108,
+        296,
         160,
         0,
         font_reg,
@@ -1043,9 +1279,76 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         }
     }
 
+    let cmb_pause_hk = make_ctrl(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        base | WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+        rx + 306,
+        108,
+        164,
+        120,
+        0,
+        font_reg,
+    );
+    for lbl in PAUSE_HOTKEY_LABELS {
+        let lw = wide(lbl);
+        unsafe {
+            SendMessageW(
+                cmb_pause_hk,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(lw.as_ptr() as isize)),
+            );
+        }
+    }
+
     let edit_style = base | WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
     let _ = make_ctrl(
-        hwnd, dpi, "STATIC", "Right %", base, rx, 146, 66, 18, 0, font_small,
+        hwnd, dpi, "STATIC", "Left %", base, rx, 142, 52, 18, 0, font_small,
+    );
+    let ed_left = make_ctrl(
+        hwnd, dpi, "EDIT", "12", edit_style, rx, 160, 52, 23, ID_ED_LEFT, font_reg,
+    );
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Top %",
+        base,
+        rx + 59,
+        142,
+        52,
+        18,
+        0,
+        font_small,
+    );
+    let ed_top = make_ctrl(
+        hwnd,
+        dpi,
+        "EDIT",
+        "12",
+        edit_style,
+        rx + 59,
+        160,
+        52,
+        23,
+        ID_ED_TOP,
+        font_reg,
+    );
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Right %",
+        base,
+        rx + 118,
+        142,
+        52,
+        18,
+        0,
+        font_small,
     );
     let ed_right = make_ctrl(
         hwnd,
@@ -1053,23 +1356,22 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "EDIT",
         "12",
         edit_style,
-        rx,
-        164,
-        62,
+        rx + 118,
+        160,
+        52,
         23,
         ID_ED_RIGHT,
         font_reg,
     );
-
     let _ = make_ctrl(
         hwnd,
         dpi,
         "STATIC",
         "Bottom %",
         base,
-        rx + 74,
-        146,
-        66,
+        rx + 177,
+        142,
+        54,
         18,
         0,
         font_small,
@@ -1080,23 +1382,22 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "EDIT",
         "12",
         edit_style,
-        rx + 74,
-        164,
-        62,
+        rx + 177,
+        160,
+        52,
         23,
         ID_ED_BOTTOM,
         font_reg,
     );
-
     let _ = make_ctrl(
         hwnd,
         dpi,
         "STATIC",
         "Corner %",
         base,
-        rx + 148,
-        146,
-        66,
+        rx + 236,
+        142,
+        56,
         18,
         0,
         font_small,
@@ -1107,23 +1408,22 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "EDIT",
         "18",
         edit_style,
-        rx + 148,
-        164,
-        62,
+        rx + 236,
+        160,
+        54,
         23,
         ID_ED_CORNER,
         font_reg,
     );
-
     let _ = make_ctrl(
         hwnd,
         dpi,
         "STATIC",
-        "Deadzone %",
+        "Deadz %",
         base,
-        rx + 222,
-        146,
-        72,
+        rx + 297,
+        142,
+        56,
         18,
         0,
         font_small,
@@ -1134,23 +1434,22 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "EDIT",
         "3.0",
         edit_style,
-        rx + 222,
-        164,
-        64,
+        rx + 297,
+        160,
+        54,
         23,
         0,
         font_reg,
     );
-
     let _ = make_ctrl(
         hwnd,
         dpi,
         "STATIC",
         "Tap ms",
         base,
-        rx + 298,
-        146,
-        62,
+        rx + 358,
+        142,
+        52,
         18,
         0,
         font_small,
@@ -1161,23 +1460,22 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "EDIT",
         "250",
         edit_style,
-        rx + 298,
-        164,
-        62,
+        rx + 358,
+        160,
+        52,
         23,
         0,
         font_reg,
     );
-
     let _ = make_ctrl(
         hwnd,
         dpi,
         "STATIC",
         "Gap ms",
         base,
-        rx + 372,
-        146,
-        62,
+        rx + 417,
+        142,
+        54,
         18,
         0,
         font_small,
@@ -1188,21 +1486,145 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "EDIT",
         "350",
         edit_style,
-        rx + 372,
-        164,
-        62,
+        rx + 417,
+        160,
+        53,
         23,
         0,
         font_reg,
     );
+
+    // Extra Edges & Sensitivity row
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Left Edge Action",
+        base,
+        rx,
+        194,
+        140,
+        18,
+        0,
+        font_small,
+    );
+    let cmb_left_act = make_ctrl(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        base | WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+        rx,
+        212,
+        152,
+        180,
+        ID_CMB_LEFT_ACT,
+        font_reg,
+    );
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Top Edge Action",
+        base,
+        rx + 162,
+        194,
+        140,
+        18,
+        0,
+        font_small,
+    );
+    let cmb_top_act = make_ctrl(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        base | WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
+        rx + 162,
+        212,
+        152,
+        180,
+        ID_CMB_TOP_ACT,
+        font_reg,
+    );
+    for cb in [cmb_left_act, cmb_top_act] {
+        for lbl in EDGE_ACTION_LABELS {
+            let lw = wide(lbl);
+            unsafe {
+                SendMessageW(
+                    cb,
+                    CB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(lw.as_ptr() as isize)),
+                );
+            }
+        }
+    }
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Vol %/pad",
+        base,
+        rx + 324,
+        194,
+        68,
+        18,
+        0,
+        font_small,
+    );
+    let ed_vol_sens = make_ctrl(
+        hwnd,
+        dpi,
+        "EDIT",
+        "66",
+        edit_style,
+        rx + 324,
+        212,
+        68,
+        23,
+        0,
+        font_reg,
+    );
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Bri %/pad",
+        base,
+        rx + 400,
+        194,
+        70,
+        18,
+        0,
+        font_small,
+    );
+    let ed_bri_sens = make_ctrl(
+        hwnd,
+        dpi,
+        "EDIT",
+        "66",
+        edit_style,
+        rx + 400,
+        212,
+        70,
+        23,
+        0,
+        font_reg,
+    );
+
     let pad = scale_dpi(4, dpi) as usize;
     for ed in [
+        ed_left,
+        ed_top,
         ed_right,
         ed_bottom,
         ed_corner,
         ed_deadzone,
         ed_tap_dur,
         ed_tap_int,
+        ed_vol_sens,
+        ed_bri_sens,
     ] {
         unsafe {
             SendMessageW(
@@ -1221,22 +1643,22 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "CORNER TAP ACTIONS  (Double waits for Triple window)",
         base,
         rx,
-        204,
-        430,
+        250,
+        460,
         18,
         0,
         font_bold,
     );
 
     let labels = [
-        ("Top-Left Double", 228),
-        ("Top-Left Triple", 257),
-        ("Top-Right Double", 286),
-        ("Top-Right Triple", 315),
-        ("Bottom-Left Double", 344),
-        ("Bottom-Left Triple", 373),
-        ("Bottom-Right Double", 402),
-        ("Bottom-Right Triple", 431),
+        ("Top-Left Double", 274),
+        ("Top-Left Triple", 304),
+        ("Top-Right Double", 334),
+        ("Top-Right Triple", 364),
+        ("Bottom-Left Double", 394),
+        ("Bottom-Left Triple", 424),
+        ("Bottom-Right Double", 454),
+        ("Bottom-Right Triple", 484),
     ];
     let mut cmb_actions = [HWND::default(); 8];
     for (idx, (lbl, y)) in labels.iter().enumerate() {
@@ -1248,7 +1670,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
             base,
             rx,
             *y + 3,
-            150,
+            144,
             20,
             0,
             font_reg,
@@ -1259,10 +1681,10 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
             "COMBOBOX",
             "",
             base | WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0,
-            rx + 156,
+            rx + 150,
             *y,
-            278,
-            200,
+            320,
+            240,
             0,
             font_reg,
         );
@@ -1280,9 +1702,23 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         cmb_actions[idx] = cb;
     }
 
-    // Footer bar (y=474..524)
+    let _ = make_ctrl(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Tip: Custom URLs, apps, and excluded_apps in config.toml are preserved on Save.",
+        base,
+        rx,
+        522,
+        470,
+        18,
+        0,
+        font_small,
+    );
+
+    // Footer bar (y=568..620)
     let inline_status = make_ctrl(
-        hwnd, dpi, "STATIC", "Ready.", base, 22, 490, 290, 20, 0, font_small,
+        hwnd, dpi, "STATIC", "Ready.", base, 22, 585, 340, 20, 0, font_small,
     );
     let _ = make_ctrl(
         hwnd,
@@ -1290,8 +1726,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "BUTTON",
         "Diagnostics",
         base | WS_TABSTOP.0,
-        320,
-        486,
+        368,
+        580,
         88,
         28,
         ID_BTN_DIAG,
@@ -1303,8 +1739,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "BUTTON",
         "Edit TOML",
         base | WS_TABSTOP.0,
-        414,
-        486,
+        462,
+        580,
         82,
         28,
         ID_BTN_OPEN_TOML,
@@ -1316,8 +1752,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "BUTTON",
         "Reset",
         base | WS_TABSTOP.0,
-        502,
-        486,
+        550,
+        580,
         66,
         28,
         ID_BTN_RESET,
@@ -1329,8 +1765,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "BUTTON",
         "Close",
         base | WS_TABSTOP.0,
-        574,
-        486,
+        622,
+        580,
         66,
         28,
         ID_BTN_CLOSE,
@@ -1342,9 +1778,9 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         "BUTTON",
         "Save && Apply",
         base | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
-        646,
-        486,
-        102,
+        694,
+        580,
+        104,
         28,
         ID_BTN_SAVE,
         font_bold,
@@ -1358,16 +1794,27 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         inline_status_tone: 0,
         chk_vol,
         chk_bri,
+        chk_inv_vol,
+        chk_inv_bri,
+        chk_fullscreen,
+        chk_osd,
         chk_auto_fb,
         chk_pause,
         chk_autostart,
         cmb_mode,
+        cmb_pause_hk,
+        cmb_left_act,
+        cmb_top_act,
+        ed_left,
+        ed_top,
         ed_right,
         ed_bottom,
         ed_corner,
         ed_deadzone,
         ed_tap_dur,
         ed_tap_int,
+        ed_vol_sens,
+        ed_bri_sens,
         cmb_actions,
         has_custom_slot: [false; 8],
         br_header,
@@ -1377,11 +1824,15 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         font_bold,
         font_reg,
         font_small,
+        prev_left: 0.12,
+        prev_top: 0.12,
         prev_right: 0.12,
         prev_bottom: 0.12,
         prev_corner: 0.18,
         prev_vol_enabled: true,
         prev_bri_enabled: true,
+        prev_left_act: EdgeAction::None,
+        prev_top_act: EdgeAction::None,
         initial_corner_text: String::new(),
     };
     populate_settings_controls(&mut sh, &state.controller);
@@ -1413,11 +1864,34 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
         InputMode::ScreenEdgeFallback => 3,
         InputMode::Disabled => 4,
     };
+    let hk_idx = match cfg.app.pause_hotkey {
+        PauseHotkey::None => 0,
+        PauseHotkey::CtrlAltP => 1,
+        PauseHotkey::CtrlAltShiftE => 2,
+    };
     unsafe {
         SendMessageW(
             sh.cmb_mode,
             CB_SETCURSEL,
             Some(WPARAM(mode_idx)),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            sh.cmb_pause_hk,
+            CB_SETCURSEL,
+            Some(WPARAM(hk_idx)),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            sh.cmb_left_act,
+            CB_SETCURSEL,
+            Some(WPARAM(edge_action_to_idx(cfg.extra_edges.left_action))),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            sh.cmb_top_act,
+            CB_SETCURSEL,
+            Some(WPARAM(edge_action_to_idx(cfg.extra_edges.top_action))),
             Some(LPARAM(0)),
         );
         SendMessageW(
@@ -1430,6 +1904,30 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
             sh.chk_bri,
             BM_SETCHECK,
             Some(WPARAM(usize::from(cfg.brightness.enabled))),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            sh.chk_inv_vol,
+            BM_SETCHECK,
+            Some(WPARAM(usize::from(!cfg.volume.up_increases))),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            sh.chk_inv_bri,
+            BM_SETCHECK,
+            Some(WPARAM(usize::from(!cfg.brightness.right_increases))),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            sh.chk_fullscreen,
+            BM_SETCHECK,
+            Some(WPARAM(usize::from(cfg.app.pause_in_fullscreen))),
+            Some(LPARAM(0)),
+        );
+        SendMessageW(
+            sh.chk_osd,
+            BM_SETCHECK,
+            Some(WPARAM(usize::from(cfg.app.show_osd))),
             Some(LPARAM(0)),
         );
         SendMessageW(
@@ -1453,6 +1951,14 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
     }
 
     set_edit(
+        sh.ed_left,
+        &format!("{:.0}", cfg.zones.left_edge_ratio * 100.0),
+    );
+    set_edit(
+        sh.ed_top,
+        &format!("{:.0}", cfg.zones.top_edge_ratio * 100.0),
+    );
+    set_edit(
         sh.ed_right,
         &format!("{:.0}", cfg.zones.right_edge_ratio * 100.0),
     );
@@ -1472,12 +1978,24 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
         &cfg.recognition.tap_max_duration_ms.to_string(),
     );
     set_edit(sh.ed_tap_int, &cfg.recognition.tap_interval_ms.to_string());
+    set_edit(
+        sh.ed_vol_sens,
+        &format!("{:.0}", cfg.volume.percent_per_pad_ratio),
+    );
+    set_edit(
+        sh.ed_bri_sens,
+        &format!("{:.0}", cfg.brightness.percent_per_pad_ratio),
+    );
 
+    sh.prev_left = cfg.zones.left_edge_ratio;
+    sh.prev_top = cfg.zones.top_edge_ratio;
     sh.prev_right = cfg.zones.right_edge_ratio;
     sh.prev_bottom = cfg.zones.bottom_edge_ratio;
     sh.prev_corner = cfg.zones.corner_width_ratio;
     sh.prev_vol_enabled = cfg.volume.enabled;
     sh.prev_bri_enabled = cfg.brightness.enabled;
+    sh.prev_left_act = cfg.extra_edges.left_action;
+    sh.prev_top_act = cfg.extra_edges.top_action;
 
     let pairs = [
         (Corner::TopLeft, TapCount::Double),
@@ -1544,6 +2062,8 @@ fn refresh_zone_preview(sh: &mut SettingsHandles) {
             .map(|v| (v / 100.0).clamp(0.03, 0.35))
             .unwrap_or(fallback)
     };
+    sh.prev_left = parse_clamped(sh.ed_left, sh.prev_left);
+    sh.prev_top = parse_clamped(sh.ed_top, sh.prev_top);
     sh.prev_right = parse_clamped(sh.ed_right, sh.prev_right);
     sh.prev_bottom = parse_clamped(sh.ed_bottom, sh.prev_bottom);
     sh.prev_corner = parse_clamped(sh.ed_corner, sh.prev_corner);
@@ -1551,10 +2071,14 @@ fn refresh_zone_preview(sh: &mut SettingsHandles) {
         unsafe { SendMessageW(sh.chk_vol, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
     sh.prev_bri_enabled =
         unsafe { SendMessageW(sh.chk_bri, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
+    let lsel = unsafe { SendMessageW(sh.cmb_left_act, CB_GETCURSEL, None, None) }.0;
+    let tsel = unsafe { SendMessageW(sh.cmb_top_act, CB_GETCURSEL, None, None) }.0;
+    sh.prev_left_act = idx_to_edge_action(lsel.max(0) as usize);
+    sh.prev_top_act = idx_to_edge_action(tsel.max(0) as usize);
     let rc = RECT {
         left: scale_dpi(18, sh.dpi),
-        top: scale_dpi(106, sh.dpi),
-        right: scale_dpi(290, sh.dpi),
+        top: scale_dpi(104, sh.dpi),
+        right: scale_dpi(302, sh.dpi),
         bottom: scale_dpi(268, sh.dpi),
     };
     let _ = unsafe { InvalidateRect(Some(sh.hwnd), Some(&rc), true) };
@@ -1564,7 +2088,7 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
     let d = sh.dpi;
     let hdr_h = scale_dpi(68, d);
     let accent_h = scale_dpi(3, d);
-    let footer_y = scale_dpi(474, d);
+    let footer_y = scale_dpi(568, d);
 
     // Body background
     unsafe { FillRect(hdc, client, sh.br_body) };
@@ -1604,11 +2128,10 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
         right: client.right,
         bottom: footer_y + scale_dpi(1, d).max(1),
     };
-    // Subtle vertical divider between preview and right form
     let vdiv = RECT {
-        left: scale_dpi(295, d),
-        top: scale_dpi(86, d),
-        right: scale_dpi(296, d),
+        left: scale_dpi(312, d),
+        top: scale_dpi(84, d),
+        right: scale_dpi(313, d),
         bottom: footer_y - scale_dpi(12, d),
     };
     unsafe {
@@ -1617,11 +2140,11 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
         let _ = DeleteObject(HGDIOBJ(br_div.0));
     }
 
-    // Live interactive Touchpad Zone Map (22, 110, 260, 152)
+    // Live interactive 4-edge Touchpad Zone Map (22, 108, 274, 156)
     let px = scale_dpi(22, d);
-    let py = scale_dpi(110, d);
-    let pw = scale_dpi(260, d);
-    let ph = scale_dpi(152, d);
+    let py = scale_dpi(108, d);
+    let pw = scale_dpi(274, d);
+    let ph = scale_dpi(156, d);
     let pr = scale_dpi(10, d);
 
     let br_pad = unsafe { CreateSolidBrush(COL_PAD_BG) };
@@ -1632,11 +2155,43 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
 
     let cw = ((pw as f32) * sh.prev_corner) as i32;
     let ch = ((ph as f32) * sh.prev_corner) as i32;
+    let lw = ((pw as f32) * sh.prev_left) as i32;
+    let tw = ((ph as f32) * sh.prev_top) as i32;
     let rw = ((pw as f32) * sh.prev_right) as i32;
     let bh = ((ph as f32) * sh.prev_bottom) as i32;
     let pad_in = scale_dpi(3, d);
 
-    // Right-edge Volume strip (muted gray when disabled in checkbox)
+    // Optional Left-edge strip
+    let left_rc = RECT {
+        left: px + pad_in,
+        top: py + ch + pad_in,
+        right: px + lw,
+        bottom: py + ph - ch - pad_in,
+    };
+    if sh.prev_left_act != EdgeAction::None && left_rc.bottom > left_rc.top {
+        let br_l = unsafe { CreateSolidBrush(edge_action_color(sh.prev_left_act)) };
+        unsafe {
+            FillRect(hdc, &left_rc, br_l);
+            let _ = DeleteObject(HGDIOBJ(br_l.0));
+        }
+    }
+
+    // Optional Top-edge strip
+    let top_rc = RECT {
+        left: px + cw + pad_in,
+        top: py + pad_in,
+        right: px + pw - cw - pad_in,
+        bottom: py + tw,
+    };
+    if sh.prev_top_act != EdgeAction::None && top_rc.right > top_rc.left {
+        let br_t = unsafe { CreateSolidBrush(edge_action_color(sh.prev_top_act)) };
+        unsafe {
+            FillRect(hdc, &top_rc, br_t);
+            let _ = DeleteObject(HGDIOBJ(br_t.0));
+        }
+    }
+
+    // Right-edge Volume strip
     let br_vol = unsafe {
         CreateSolidBrush(if sh.prev_vol_enabled {
             COL_VOL_FILL
@@ -1654,7 +2209,7 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
         unsafe { FillRect(hdc, &vol_rc, br_vol) };
     }
 
-    // Bottom-edge Brightness strip (muted gray when disabled in checkbox)
+    // Bottom-edge Brightness strip
     let br_bri = unsafe {
         CreateSolidBrush(if sh.prev_bri_enabled {
             COL_BRI_FILL
@@ -1709,8 +2264,18 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
         SetTextColor(hdc, COL_TEXT_LIGHT);
     }
     let mut center_rc = RECT {
-        left: px + cw,
-        top: py + ch,
+        left: px
+            + if sh.prev_left_act != EdgeAction::None {
+                lw
+            } else {
+                cw
+            },
+        top: py
+            + if sh.prev_top_act != EdgeAction::None {
+                tw
+            } else {
+                ch
+            },
         right: px + pw - rw,
         bottom: py + ph - bh,
     };
@@ -1746,6 +2311,26 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
                 hdc,
                 &mut b_txt,
                 &mut b_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+        if sh.prev_top_act != EdgeAction::None
+            && (top_rc.bottom - top_rc.top) >= scale_dpi(14, d)
+            && (top_rc.right - top_rc.left) >= scale_dpi(54, d)
+        {
+            let mut t_rc = top_rc;
+            let mut t_txt = wide(match sh.prev_top_act {
+                EdgeAction::TabSwitch => "Tabs",
+                EdgeAction::MediaSeek => "Seek",
+                EdgeAction::Volume => "Volume",
+                EdgeAction::Brightness => "Bright",
+                EdgeAction::ScrollVertical | EdgeAction::ScrollHorizontal => "Scroll",
+                EdgeAction::None => "",
+            });
+            let _ = DrawTextW(
+                hdc,
+                &mut t_txt,
+                &mut t_rc,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
@@ -1792,21 +2377,40 @@ fn save_from_settings(state: &mut TrayState) {
         4 => InputMode::Disabled,
         _ => InputMode::PtpPreferred,
     };
+    let hk_idx = unsafe { SendMessageW(sh.cmb_pause_hk, CB_GETCURSEL, None, None) }.0;
+    cfg.app.pause_hotkey = match hk_idx {
+        1 => PauseHotkey::CtrlAltP,
+        2 => PauseHotkey::CtrlAltShiftE,
+        _ => PauseHotkey::None,
+    };
+    let left_idx = unsafe { SendMessageW(sh.cmb_left_act, CB_GETCURSEL, None, None) }.0;
+    let top_idx = unsafe { SendMessageW(sh.cmb_top_act, CB_GETCURSEL, None, None) }.0;
+    cfg.extra_edges.left_action = idx_to_edge_action(left_idx.max(0) as usize);
+    cfg.extra_edges.top_action = idx_to_edge_action(top_idx.max(0) as usize);
     cfg.volume.enabled =
         unsafe { SendMessageW(sh.chk_vol, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
     cfg.brightness.enabled =
         unsafe { SendMessageW(sh.chk_bri, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
+    cfg.volume.up_increases =
+        unsafe { SendMessageW(sh.chk_inv_vol, BM_GETCHECK, None, None) }.0 as usize != BST_CHECKED;
+    cfg.brightness.right_increases =
+        unsafe { SendMessageW(sh.chk_inv_bri, BM_GETCHECK, None, None) }.0 as usize != BST_CHECKED;
+    cfg.app.pause_in_fullscreen =
+        unsafe { SendMessageW(sh.chk_fullscreen, BM_GETCHECK, None, None) }.0 as usize
+            == BST_CHECKED;
+    cfg.app.show_osd =
+        unsafe { SendMessageW(sh.chk_osd, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
     cfg.app.allow_screen_edge_auto_fallback =
         unsafe { SendMessageW(sh.chk_auto_fb, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
 
-    let parse_pct = |hwnd: HWND, name: &str| -> Result<f32, String> {
+    let parse_f32 = |hwnd: HWND, name: &str| -> Result<f32, String> {
         let s = get_edit(hwnd);
-        let v: f32 = s
-            .trim()
+        s.trim()
             .parse()
-            .map_err(|_| format!("Invalid number for {name}: '{s}'"))?;
-        Ok(v / 100.0)
+            .map_err(|_| format!("Invalid number for {name}: '{s}'"))
     };
+    let parse_pct =
+        |hwnd: HWND, name: &str| -> Result<f32, String> { Ok(parse_f32(hwnd, name)? / 100.0) };
     let parse_u64 = |hwnd: HWND, name: &str| -> Result<u64, String> {
         let s = get_edit(hwnd);
         s.trim()
@@ -1815,6 +2419,8 @@ fn save_from_settings(state: &mut TrayState) {
     };
 
     let result = (|| -> Result<(), String> {
+        cfg.zones.left_edge_ratio = parse_pct(sh.ed_left, "Left %")?;
+        cfg.zones.top_edge_ratio = parse_pct(sh.ed_top, "Top %")?;
         cfg.zones.right_edge_ratio = parse_pct(sh.ed_right, "Right %")?;
         cfg.zones.bottom_edge_ratio = parse_pct(sh.ed_bottom, "Bottom %")?;
         let corner_raw = get_edit(sh.ed_corner);
@@ -1824,9 +2430,11 @@ fn save_from_settings(state: &mut TrayState) {
             cfg.zones.corner_width_ratio = corner;
             cfg.zones.corner_height_ratio = corner;
         }
-        cfg.recognition.drag_deadzone_ratio = parse_pct(sh.ed_deadzone, "Deadzone %")?;
+        cfg.recognition.drag_deadzone_ratio = parse_pct(sh.ed_deadzone, "Deadz %")?;
         cfg.recognition.tap_max_duration_ms = parse_u64(sh.ed_tap_dur, "Tap ms")?;
         cfg.recognition.tap_interval_ms = parse_u64(sh.ed_tap_int, "Gap ms")?;
+        cfg.volume.percent_per_pad_ratio = parse_f32(sh.ed_vol_sens, "Vol %/pad")?;
+        cfg.brightness.percent_per_pad_ratio = parse_f32(sh.ed_bri_sens, "Bri %/pad")?;
 
         let pairs = [
             (Corner::TopLeft, TapCount::Double),
@@ -1852,6 +2460,7 @@ fn save_from_settings(state: &mut TrayState) {
 
     match result {
         Ok(()) => {
+            sync_pause_hotkey(state.hwnd, state.controller.config().app.pause_hotkey);
             add_or_update_tray_icon(state, true);
             if let Some(sh2) = &mut state.settings {
                 populate_settings_controls(sh2, &state.controller);
@@ -1914,7 +2523,7 @@ unsafe extern "system" fn settings_wnd_proc(
                 };
                 let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt) };
                 let hdr_h = scale_dpi(68, sh.dpi);
-                let footer_y = scale_dpi(474, sh.dpi);
+                let footer_y = scale_dpi(568, sh.dpi);
 
                 if pt.y < hdr_h {
                     unsafe {
@@ -1963,8 +2572,13 @@ unsafe extern "system" fn settings_wnd_proc(
             TRAY_STATE.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(state) = guard.as_mut() {
-                        if code == EN_CHANGE
-                            && matches!(id, ID_ED_RIGHT | ID_ED_BOTTOM | ID_ED_CORNER)
+                        if (code == EN_CHANGE
+                            && matches!(
+                                id,
+                                ID_ED_LEFT | ID_ED_TOP | ID_ED_RIGHT | ID_ED_BOTTOM | ID_ED_CORNER
+                            ))
+                            || (code == CBN_SELCHANGE
+                                && matches!(id, ID_CMB_LEFT_ACT | ID_CMB_TOP_ACT))
                         {
                             if let Some(sh) = &mut state.settings {
                                 refresh_zone_preview(sh);
@@ -2021,6 +2635,10 @@ unsafe extern "system" fn settings_wnd_proc(
                                         set_inline_status(sh, &e, 2);
                                     }
                                 } else {
+                                    sync_pause_hotkey(
+                                        state.hwnd,
+                                        state.controller.config().app.pause_hotkey,
+                                    );
                                     add_or_update_tray_icon(state, true);
                                     if let Some(sh) = &mut state.settings {
                                         populate_settings_controls(sh, &state.controller);
@@ -2109,6 +2727,21 @@ unsafe extern "system" fn settings_wnd_proc(
     }
 }
 
+fn sync_pause_hotkey(hwnd: HWND, hotkey: PauseHotkey) {
+    let _ = unsafe { UnregisterHotKey(Some(hwnd), PAUSE_HOTKEY_ID) };
+    let spec: Option<(HOT_KEY_MODIFIERS, u32)> = match hotkey {
+        PauseHotkey::None => None,
+        PauseHotkey::CtrlAltP => Some((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'P' as u32)),
+        PauseHotkey::CtrlAltShiftE => Some((
+            MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+            b'E' as u32,
+        )),
+    };
+    if let Some((mods, vk)) = spec {
+        let _ = unsafe { RegisterHotKey(Some(hwnd), PAUSE_HOTKEY_ID, mods, vk) };
+    }
+}
+
 unsafe extern "system" fn tray_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -2127,6 +2760,43 @@ unsafe extern "system" fn tray_wnd_proc(
             return true;
         }
         match msg {
+            WM_HOTKEY if wparam.0 as i32 == PAUSE_HOTKEY_ID => {
+                let next = !state.controller.is_paused();
+                state.controller.set_paused(next);
+                add_or_update_tray_icon(state, true);
+                if let Some(sh) = &state.settings {
+                    unsafe {
+                        SendMessageW(
+                            sh.chk_pause,
+                            BM_SETCHECK,
+                            Some(WPARAM(usize::from(next))),
+                            Some(LPARAM(0)),
+                        );
+                    }
+                    refresh_settings_header(sh, &state.controller);
+                }
+                if state.controller.config().app.show_osd {
+                    osd::show_osd(
+                        if next {
+                            "EdgeTap Paused"
+                        } else {
+                            "EdgeTap Active"
+                        },
+                        None,
+                        if next { 0x0026_26DC } else { 0x00A6_B814 },
+                    );
+                }
+                true
+            }
+            WM_OSD_NOTIFY => {
+                if let Some(ev) = PENDING_OSD
+                    .get()
+                    .and_then(|m| m.lock().ok().and_then(|mut g| g.take()))
+                {
+                    osd::show_osd(&ev.label, ev.percent, ev.accent_rgb);
+                }
+                true
+            }
             WM_TRAY_CALLBACK => {
                 let ev = lparam.0 as u32;
                 if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
@@ -2195,6 +2865,20 @@ pub fn run_tray_loop(controller: Arc<AppController>) -> Result<(), String> {
     let tc_name = wide("TaskbarCreated");
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(PCWSTR(tc_name.as_ptr())) };
 
+    let initial_hk = controller.config().app.pause_hotkey;
+    let hwnd_raw = hwnd.0 as usize;
+    let _ = PENDING_OSD.get_or_init(|| Mutex::new(None));
+    controller.set_osd_hook(Some(Arc::new(move |ev: OsdEvent| {
+        if let Some(m) = PENDING_OSD.get() {
+            if let Ok(mut g) = m.lock() {
+                *g = Some(ev);
+            }
+        }
+        let target = HWND(hwnd_raw as *mut c_void);
+        let _ = unsafe { PostMessageW(Some(target), WM_OSD_NOTIFY, WPARAM(0), LPARAM(0)) };
+    })));
+    sync_pause_hotkey(hwnd, initial_hk);
+
     let state = TrayState {
         controller,
         hwnd,
@@ -2226,6 +2910,9 @@ pub fn run_tray_loop(controller: Arc<AppController>) -> Result<(), String> {
 
     TRAY_STATE.with(|cell| {
         if let Some(st) = cell.borrow_mut().take() {
+            st.controller.set_osd_hook(None);
+            let _ = unsafe { UnregisterHotKey(Some(st.hwnd), PAUSE_HOTKEY_ID) };
+            osd::destroy_osd();
             remove_tray_icon(&st);
             if let Some(sh) = st.settings {
                 let _ = unsafe { DestroyWindow(sh.hwnd) };

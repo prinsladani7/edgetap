@@ -93,3 +93,34 @@ fn invalid_file_falls_back_safely_without_overwriting_user_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn v051_config_parses_with_new_v060_defaults_and_validates_new_actions() {
+    let legacy = r#"
+schema_version = 1
+[app]
+input_mode = "ptp_preferred"
+[zones]
+right_edge_ratio = 0.14
+[actions.top_left.double]
+type = "toggle_mic_mute"
+[actions.top_right.triple]
+type = "lock_screen"
+[actions.bottom_right.double]
+type = "run_hotkey"
+preset = "Win+Tab"
+"#;
+    let cfg = EdgeTapConfig::from_toml_strict(legacy).expect("legacy config stays valid");
+    assert!(cfg.app.show_osd);
+    assert!(cfg.app.pause_in_fullscreen);
+    assert_eq!(cfg.zones.top_edge_ratio, 0.12);
+    assert_eq!(cfg.extra_edges.step_ratio, 0.06);
+
+    let mut bad = EdgeTapConfig::default();
+    bad.extra_edges.step_ratio = 0.90;
+    assert!(
+        bad.validate()
+            .iter()
+            .any(|i| i.key == "extra_edges.step_ratio")
+    );
+}

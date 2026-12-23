@@ -4,10 +4,13 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_D,
-    VK_E, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
-    VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_S, VK_TAB, VK_VOLUME_MUTE,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_D, VK_E, VK_ESCAPE, VK_LCONTROL,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+    VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RIGHT, VK_S,
+    VK_T, VK_TAB, VK_V, VK_VOLUME_MUTE, VK_W,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -118,6 +121,27 @@ impl SafeActionExecutor {
                     reason: "audio backend unavailable".to_string(),
                 },
             },
+            ActionConfig::ToggleMicMute => match &self.volume {
+                Some(vol) => match vol.toggle_mic_mute() {
+                    Ok(muted) => ActionResult::Executed {
+                        action: format!("toggle_mic_mute(muted={muted})"),
+                    },
+                    Err(e) => ActionResult::Unavailable {
+                        reason: format!("mic mute failed: {e}"),
+                    },
+                },
+                None => ActionResult::Unavailable {
+                    reason: "audio backend unavailable".to_string(),
+                },
+            },
+            ActionConfig::LockScreen => match unsafe { LockWorkStation() } {
+                Ok(()) => ActionResult::Executed {
+                    action: "lock_screen".to_string(),
+                },
+                Err(e) => ActionResult::Unavailable {
+                    reason: format!("LockWorkStation failed: {e}"),
+                },
+            },
             ActionConfig::MediaPlayPause => {
                 if send_key_chord(&[], VK_MEDIA_PLAY_PAUSE) {
                     ActionResult::Executed {
@@ -200,7 +224,72 @@ fn dispatch_hotkey(preset: HotkeyPreset) -> bool {
         HotkeyPreset::MediaNext => send_key_chord(&[], VK_MEDIA_NEXT_TRACK),
         HotkeyPreset::MediaPrev => send_key_chord(&[], VK_MEDIA_PREV_TRACK),
         HotkeyPreset::MediaStop => send_key_chord(&[], VK_MEDIA_STOP),
+        HotkeyPreset::TaskView => send_key_chord(&[VK_LWIN], VK_TAB),
+        HotkeyPreset::ClipboardHistory => send_key_chord(&[VK_LWIN], VK_V),
+        HotkeyPreset::EmojiPicker => send_key_chord(&[VK_LWIN], VK_OEM_PERIOD),
+        HotkeyPreset::PrevTab => send_key_chord(&[VK_LCONTROL, VK_LSHIFT], VK_TAB),
+        HotkeyPreset::NextTab => send_key_chord(&[VK_LCONTROL], VK_TAB),
+        HotkeyPreset::CloseTab => send_key_chord(&[VK_LCONTROL], VK_W),
+        HotkeyPreset::ReopenTab => send_key_chord(&[VK_LCONTROL, VK_LSHIFT], VK_T),
+        HotkeyPreset::PrevDesktop => send_key_chord(&[VK_LCONTROL, VK_LWIN], VK_LEFT),
+        HotkeyPreset::NextDesktop => send_key_chord(&[VK_LCONTROL, VK_LWIN], VK_RIGHT),
+        HotkeyPreset::ZoomIn => send_key_chord(&[VK_LCONTROL], VK_OEM_PLUS),
+        HotkeyPreset::ZoomOut => send_key_chord(&[VK_LCONTROL], VK_OEM_MINUS),
     }
+}
+
+/// Emit smooth mouse-wheel scroll notches (positive = up / right).
+pub fn send_scroll_notches(vertical: bool, notches: i32) -> bool {
+    if notches == 0 {
+        return true;
+    }
+    let delta = notches.clamp(-12, 12) * 120; // WHEEL_DELTA = 120
+    let inp = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta as u32,
+                dwFlags: if vertical {
+                    MOUSEEVENTF_WHEEL
+                } else {
+                    MOUSEEVENTF_HWHEEL
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe { SendInput(&[inp], std::mem::size_of::<INPUT>() as i32) == 1 }
+}
+
+/// Switch browser/editor tab cleanly (`Ctrl+Tab` or `Ctrl+Shift+Tab`).
+pub fn send_tab_switch(steps: i32) -> bool {
+    let count = steps.unsigned_abs().min(6);
+    let mut ok = true;
+    for _ in 0..count {
+        ok &= if steps > 0 {
+            send_key_chord(&[VK_LCONTROL], VK_TAB)
+        } else {
+            send_key_chord(&[VK_LCONTROL, VK_LSHIFT], VK_TAB)
+        };
+    }
+    ok
+}
+
+/// Scrub video/media timeline cleanly using Left/Right arrow taps.
+pub fn send_media_seek(steps: i32) -> bool {
+    let count = steps.unsigned_abs().min(6);
+    let mut ok = true;
+    for _ in 0..count {
+        ok &= if steps > 0 {
+            send_key_chord(&[], VK_RIGHT)
+        } else {
+            send_key_chord(&[], VK_LEFT)
+        };
+    }
+    ok
 }
 
 fn send_key_chord(modifiers: &[VIRTUAL_KEY], key: VIRTUAL_KEY) -> bool {

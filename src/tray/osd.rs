@@ -1,0 +1,322 @@
+//! Ultra-lightweight native Win32/GDI floating OSD pill overlay.
+//!
+//! - Zero WebView, zero background thread, zero idle CPU.
+//! - Click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`).
+//! - Lazily creates the HWND on first feedback event and auto-hides after 900 ms via a single timer.
+
+use std::sync::OnceLock;
+
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_LEFT, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION,
+    FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_SEMIBOLD, FillRect, HFONT, HGDIOBJ, InvalidateRect,
+    PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetSystemMetrics, HWND_TOPMOST,
+    KillTimer, LWA_ALPHA, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SetLayeredWindowAttributes, SetTimer, SetWindowPos, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::PCWSTR;
+
+const OSD_TIMER_ID: usize = 7001;
+const OSD_HIDE_MS: u32 = 900;
+
+// Palette (COLORREF = 0x00BBGGRR)
+const COL_BG: COLORREF = COLORREF(0x002A_170F); // #0F172A
+const COL_TRACK: COLORREF = COLORREF(0x004A_3528); // #28354A
+const COL_TEXT: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
+
+pub struct OsdMessage {
+    pub label: String,
+    pub percent: Option<u8>,
+    pub accent: COLORREF,
+}
+
+struct OsdState {
+    hwnd: HWND,
+    dpi: u32,
+    font: HFONT,
+    msg: OsdMessage,
+}
+
+thread_local! {
+    static OSD_STATE: std::cell::RefCell<Option<OsdState>> = const { std::cell::RefCell::new(None) };
+}
+
+fn osd_class_name() -> &'static [u16] {
+    static N: OnceLock<Vec<u16>> = OnceLock::new();
+    N.get_or_init(|| "EdgeTapOsdPillV1\0".encode_utf16().collect())
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn scale_dpi(px: i32, dpi: u32) -> i32 {
+    ((px as i64 * dpi as i64) + 48) as i32 / 96
+}
+
+fn make_osd_font(dpi: u32) -> HFONT {
+    let face = wide("Segoe UI");
+    unsafe {
+        CreateFontW(
+            scale_dpi(-14, dpi),
+            0,
+            0,
+            0,
+            FW_SEMIBOLD.0 as i32,
+            0,
+            0,
+            0,
+            FONT_CHARSET(0),
+            FONT_OUTPUT_PRECISION(0),
+            FONT_CLIP_PRECISION(0),
+            FONT_QUALITY(5),
+            0,
+            PCWSTR(face.as_ptr()),
+        )
+    }
+}
+
+unsafe extern "system" fn osd_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    const WM_PAINT: u32 = 0x000F;
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_TIMER: u32 = 0x0113;
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_TIMER if wparam.0 == OSD_TIMER_ID => {
+            let _ = unsafe { KillTimer(Some(hwnd), OSD_TIMER_ID) };
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_HIDE) };
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let mut rc = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut rc) };
+            OSD_STATE.with(|c| {
+                if let Ok(g) = c.try_borrow() {
+                    if let Some(st) = g.as_ref() {
+                        paint_pill(st, hdc, &rc);
+                    }
+                }
+            });
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT) {
+    let d = st.dpi;
+    unsafe {
+        let br_bg = CreateSolidBrush(COL_BG);
+        let pen_border = CreatePen(PS_SOLID, scale_dpi(1, d).max(1), st.msg.accent);
+        FillRect(hdc, rc, br_bg);
+        let old_b = SelectObject(hdc, HGDIOBJ(br_bg.0));
+        let old_p = SelectObject(hdc, HGDIOBJ(pen_border.0));
+        let _ = RoundRect(
+            hdc,
+            rc.left,
+            rc.top,
+            rc.right,
+            rc.bottom,
+            scale_dpi(12, d),
+            scale_dpi(12, d),
+        );
+
+        let old_f = SelectObject(hdc, HGDIOBJ(st.font.0));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, COL_TEXT);
+
+        let pad_x = scale_dpi(16, d);
+        if let Some(pct) = st.msg.percent {
+            let mut lbl_rc = RECT {
+                left: pad_x,
+                top: scale_dpi(8, d),
+                right: rc.right - scale_dpi(60, d),
+                bottom: scale_dpi(30, d),
+            };
+            let mut lbl_w = wide(&st.msg.label);
+            let _ = DrawTextW(
+                hdc,
+                &mut lbl_w,
+                &mut lbl_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            let mut val_rc = RECT {
+                left: rc.right - scale_dpi(64, d),
+                top: scale_dpi(8, d),
+                right: rc.right - pad_x,
+                bottom: scale_dpi(30, d),
+            };
+            let mut val_w = wide(&format!("{pct}%"));
+            let _ = DrawTextW(
+                hdc,
+                &mut val_w,
+                &mut val_rc,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+
+            // Progress bar track + active fill
+            let bar_t = scale_dpi(36, d);
+            let bar_b = scale_dpi(42, d);
+            let bar_w = (rc.right - pad_x * 2).max(1);
+            let track_rc = RECT {
+                left: pad_x,
+                top: bar_t,
+                right: pad_x + bar_w,
+                bottom: bar_b,
+            };
+            let br_tr = CreateSolidBrush(COL_TRACK);
+            FillRect(hdc, &track_rc, br_tr);
+            let _ = DeleteObject(HGDIOBJ(br_tr.0));
+
+            let fill_w = ((bar_w as i64 * i64::from(pct.min(100))) / 100) as i32;
+            if fill_w > 0 {
+                let fill_rc = RECT {
+                    left: pad_x,
+                    top: bar_t,
+                    right: pad_x + fill_w,
+                    bottom: bar_b,
+                };
+                let br_fill = CreateSolidBrush(st.msg.accent);
+                FillRect(hdc, &fill_rc, br_fill);
+                let _ = DeleteObject(HGDIOBJ(br_fill.0));
+            }
+        } else {
+            let mut lbl_rc = RECT {
+                left: pad_x,
+                top: 0,
+                right: rc.right - pad_x,
+                bottom: rc.bottom,
+            };
+            let mut lbl_w = wide(&st.msg.label);
+            let _ = DrawTextW(
+                hdc,
+                &mut lbl_w,
+                &mut lbl_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
+        SelectObject(hdc, old_f);
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        let _ = DeleteObject(HGDIOBJ(br_bg.0));
+        let _ = DeleteObject(HGDIOBJ(pen_border.0));
+    }
+}
+
+pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
+    let accent = COLORREF(accent_rgb);
+    OSD_STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none() {
+            let Ok(hinst) = (unsafe { GetModuleHandleW(None) }) else {
+                return;
+            };
+            let cname = PCWSTR(osd_class_name().as_ptr());
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(osd_wnd_proc),
+                hInstance: hinst.into(),
+                lpszClassName: cname,
+                ..Default::default()
+            };
+            unsafe { RegisterClassW(&wc) };
+
+            let dpi = unsafe { GetDpiForSystem() }.max(96);
+            let w = scale_dpi(236, dpi);
+            let h = scale_dpi(54, dpi);
+            let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+            let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+            let x = (scr_w - w) / 2;
+            let y = scr_h - h - scale_dpi(84, dpi);
+
+            let Ok(hwnd) = (unsafe {
+                CreateWindowExW(
+                    WS_EX_LAYERED
+                        | WS_EX_TRANSPARENT
+                        | WS_EX_TOPMOST
+                        | WS_EX_TOOLWINDOW
+                        | WS_EX_NOACTIVATE,
+                    cname,
+                    PCWSTR::null(),
+                    WS_POPUP,
+                    x,
+                    y,
+                    w,
+                    h,
+                    None,
+                    None,
+                    Some(hinst.into()),
+                    None,
+                )
+            }) else {
+                return;
+            };
+            let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 236, LWA_ALPHA) };
+            let dpi = unsafe { GetDpiForWindow(hwnd) }.max(dpi);
+            let font = make_osd_font(dpi);
+            *guard = Some(OsdState {
+                hwnd,
+                dpi,
+                font,
+                msg: OsdMessage {
+                    label: label.to_string(),
+                    percent,
+                    accent,
+                },
+            });
+        }
+
+        if let Some(st) = guard.as_mut() {
+            st.msg = OsdMessage {
+                label: label.to_string(),
+                percent,
+                accent,
+            };
+            let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+            let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+            let w = scale_dpi(236, st.dpi);
+            let h = scale_dpi(54, st.dpi);
+            let _ = unsafe {
+                SetWindowPos(
+                    st.hwnd,
+                    Some(HWND_TOPMOST),
+                    (scr_w - w) / 2,
+                    scr_h - h - scale_dpi(84, st.dpi),
+                    w,
+                    h,
+                    SWP_NOACTIVATE,
+                )
+            };
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::ShowWindow(st.hwnd, SW_SHOWNOACTIVATE)
+            };
+            let _ = unsafe { InvalidateRect(Some(st.hwnd), None, true) };
+            let _ = unsafe { SetTimer(Some(st.hwnd), OSD_TIMER_ID, OSD_HIDE_MS, None) };
+        }
+    });
+}
+
+pub fn destroy_osd() {
+    OSD_STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().take() {
+            let _ = unsafe { KillTimer(Some(st.hwnd), OSD_TIMER_ID) };
+            let _ = unsafe { DestroyWindow(st.hwnd) };
+            let _ = unsafe { DeleteObject(HGDIOBJ(st.font.0)) };
+        }
+    });
+}

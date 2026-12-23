@@ -43,7 +43,7 @@ const FORBIDDEN_SHELL_EXES: &[&str] = &[
     "sh.exe",
 ];
 
-/// Named hotkey presets allowed in v1 (avoids arbitrary key injection).
+/// Named hotkey presets allowed in EdgeTap (avoids arbitrary key injection).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HotkeyPreset {
     #[serde(rename = "Win+Shift+S")]
@@ -66,10 +66,32 @@ pub enum HotkeyPreset {
     MediaPrev,
     #[serde(rename = "MediaStop")]
     MediaStop,
+    #[serde(rename = "Win+Tab")]
+    TaskView,
+    #[serde(rename = "Win+V")]
+    ClipboardHistory,
+    #[serde(rename = "Win+.")]
+    EmojiPicker,
+    #[serde(rename = "Ctrl+Shift+Tab")]
+    PrevTab,
+    #[serde(rename = "Ctrl+Tab")]
+    NextTab,
+    #[serde(rename = "Ctrl+W")]
+    CloseTab,
+    #[serde(rename = "Ctrl+Shift+T")]
+    ReopenTab,
+    #[serde(rename = "Ctrl+Win+Left")]
+    PrevDesktop,
+    #[serde(rename = "Ctrl+Win+Right")]
+    NextDesktop,
+    #[serde(rename = "Ctrl+Plus")]
+    ZoomIn,
+    #[serde(rename = "Ctrl+Minus")]
+    ZoomOut,
 }
 
 impl HotkeyPreset {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 21] = [
         Self::WinShiftS,
         Self::CtrlShiftEsc,
         Self::WinD,
@@ -80,6 +102,17 @@ impl HotkeyPreset {
         Self::MediaNext,
         Self::MediaPrev,
         Self::MediaStop,
+        Self::TaskView,
+        Self::ClipboardHistory,
+        Self::EmojiPicker,
+        Self::PrevTab,
+        Self::NextTab,
+        Self::CloseTab,
+        Self::ReopenTab,
+        Self::PrevDesktop,
+        Self::NextDesktop,
+        Self::ZoomIn,
+        Self::ZoomOut,
     ];
 
     pub fn name(self) -> &'static str {
@@ -94,6 +127,17 @@ impl HotkeyPreset {
             Self::MediaNext => "MediaNext",
             Self::MediaPrev => "MediaPrev",
             Self::MediaStop => "MediaStop",
+            Self::TaskView => "Win+Tab",
+            Self::ClipboardHistory => "Win+V",
+            Self::EmojiPicker => "Win+.",
+            Self::PrevTab => "Ctrl+Shift+Tab",
+            Self::NextTab => "Ctrl+Tab",
+            Self::CloseTab => "Ctrl+W",
+            Self::ReopenTab => "Ctrl+Shift+T",
+            Self::PrevDesktop => "Ctrl+Win+Left",
+            Self::NextDesktop => "Ctrl+Win+Right",
+            Self::ZoomIn => "Ctrl+Plus",
+            Self::ZoomOut => "Ctrl+Minus",
         }
     }
 }
@@ -146,6 +190,35 @@ pub enum Edge {
     Right,
     Bottom,
     Left,
+    Top,
+}
+
+/// Customizable slide action for optional Left and Top touchpad edges.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeAction {
+    #[default]
+    None,
+    Volume,
+    Brightness,
+    ScrollVertical,
+    ScrollHorizontal,
+    TabSwitch,
+    MediaSeek,
+}
+
+impl EdgeAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Disabled",
+            Self::Volume => "Volume",
+            Self::Brightness => "Brightness",
+            Self::ScrollVertical => "Scroll (Vertical)",
+            Self::ScrollHorizontal => "Scroll (Horizontal)",
+            Self::TabSwitch => "Switch Tabs",
+            Self::MediaSeek => "Media Seek",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,7 +243,9 @@ pub enum ActionConfig {
     #[default]
     None,
     ToggleMute,
+    ToggleMicMute,
     MediaPlayPause,
+    LockScreen,
     LaunchApp {
         exe: String,
         #[serde(default)]
@@ -193,7 +268,9 @@ impl ActionConfig {
         match self {
             Self::None => "none".to_string(),
             Self::ToggleMute => "toggle_mute".to_string(),
+            Self::ToggleMicMute => "toggle_mic_mute".to_string(),
             Self::MediaPlayPause => "media_play_pause".to_string(),
+            Self::LockScreen => "lock_screen".to_string(),
             Self::LaunchApp { exe, .. } => format!("launch_app({exe})"),
             Self::OpenUrl { url } => format!("open_url({url})"),
             Self::RunHotkey { preset } => format!("run_hotkey({})", preset.name()),
@@ -207,6 +284,9 @@ pub struct AppSection {
     pub start_enabled: bool,
     pub start_with_windows: bool,
     pub show_notifications: bool,
+    pub show_osd: bool,
+    pub pause_in_fullscreen: bool,
+    pub excluded_apps: Vec<String>,
     pub input_mode: InputMode,
     pub allow_screen_edge_auto_fallback: bool,
     pub pause_hotkey: PauseHotkey,
@@ -218,9 +298,34 @@ impl Default for AppSection {
             start_enabled: true,
             start_with_windows: false,
             show_notifications: true,
+            show_osd: true,
+            pause_in_fullscreen: true,
+            excluded_apps: Vec::new(),
             input_mode: InputMode::PtpPreferred,
             allow_screen_edge_auto_fallback: false,
             pause_hotkey: PauseHotkey::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExtraEdgesSection {
+    pub left_action: EdgeAction,
+    pub top_action: EdgeAction,
+    pub left_invert: bool,
+    pub top_invert: bool,
+    pub step_ratio: f32,
+}
+
+impl Default for ExtraEdgesSection {
+    fn default() -> Self {
+        Self {
+            left_action: EdgeAction::None,
+            top_action: EdgeAction::None,
+            left_invert: false,
+            top_invert: false,
+            step_ratio: 0.06,
         }
     }
 }
@@ -231,6 +336,7 @@ pub struct ZonesSection {
     pub right_edge_ratio: f32,
     pub bottom_edge_ratio: f32,
     pub left_edge_ratio: f32,
+    pub top_edge_ratio: f32,
     pub corner_width_ratio: f32,
     pub corner_height_ratio: f32,
 }
@@ -241,6 +347,7 @@ impl Default for ZonesSection {
             right_edge_ratio: 0.12,
             bottom_edge_ratio: 0.12,
             left_edge_ratio: 0.12,
+            top_edge_ratio: 0.12,
             corner_width_ratio: 0.18,
             corner_height_ratio: 0.18,
         }
@@ -416,6 +523,7 @@ pub struct EdgeTapConfig {
     pub schema_version: u32,
     pub app: AppSection,
     pub zones: ZonesSection,
+    pub extra_edges: ExtraEdgesSection,
     pub volume: VolumeSection,
     pub brightness: BrightnessSection,
     pub recognition: RecognitionSection,
@@ -428,6 +536,7 @@ impl Default for EdgeTapConfig {
             schema_version: CURRENT_SCHEMA_VERSION,
             app: AppSection::default(),
             zones: ZonesSection::default(),
+            extra_edges: ExtraEdgesSection::default(),
             volume: VolumeSection::default(),
             brightness: BrightnessSection::default(),
             recognition: RecognitionSection::default(),
@@ -516,6 +625,20 @@ impl EdgeTapConfig {
             self.zones.left_edge_ratio,
             MIN_ZONE_RATIO,
             MAX_ZONE_RATIO,
+        );
+        check_ratio(
+            &mut issues,
+            "zones.top_edge_ratio",
+            self.zones.top_edge_ratio,
+            MIN_ZONE_RATIO,
+            MAX_ZONE_RATIO,
+        );
+        check_ratio(
+            &mut issues,
+            "extra_edges.step_ratio",
+            self.extra_edges.step_ratio,
+            0.02,
+            0.25,
         );
         check_ratio(
             &mut issues,
@@ -883,7 +1006,9 @@ fn validate_action(
     match action {
         ActionConfig::None
         | ActionConfig::ToggleMute
+        | ActionConfig::ToggleMicMute
         | ActionConfig::MediaPlayPause
+        | ActionConfig::LockScreen
         | ActionConfig::RunHotkey { .. } => {}
         ActionConfig::LaunchApp { exe, args } => {
             if let Err(msg) = validate_launch_target(exe, args) {

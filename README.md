@@ -10,9 +10,13 @@
 
 | Gesture | Physical Touchpad Zone | Action |
 |---|---|---|
-| **Volume** | Right edge strip (`12%` default) | Vertical slide up/down adjusts master volume (Core Audio `IAudioEndpointVolume`). |
-| **Brightness** | Bottom edge strip (`12%` default) | Horizontal slide right/left adjusts internal panel brightness (direct COM `root\WMI`). |
-| **Corner Actions** | Any of the four corners (`18% × 18%` default) | Double-tap or triple-tap dispatches the configured safe action (double waits until the third-tap window closes so both never fire). |
+| **Volume** | Right edge strip (`12%` default) | Vertical slide up/down adjusts master volume (Core Audio `IAudioEndpointVolume`), configurable sensitivity & invert. |
+| **Brightness** | Bottom edge strip (`12%` default) | Horizontal slide right/left adjusts internal panel brightness (direct COM `root\WMI`), configurable sensitivity & invert. |
+| **Extra Edges (`Left` / `Top`)** | Optional Left & Top edge strips (`12%` default, off by default) | Map independently to **Vertical/Horizontal Scroll**, **Switch Tabs** (`Ctrl+Tab`/`Ctrl+Shift+Tab`), **Media Seek** (`Left`/`Right`), **Volume**, or **Brightness**. |
+| **Corner Actions** | Any of the four corners (`18% × 18%` default) | Double-tap or triple-tap dispatches Speaker Mute, **Microphone Mute** (`eCapture`), **Lock PC** (`LockWorkStation`), Media Play/Pause, safe app launch, allowlisted URLs, or **21 Windows 11 hotkey presets** (`Win+Tab`, `Win+V`, `Win+.`, tab controls, virtual desktops, zoom, snip, etc.). |
+| **Global Pause Hotkey** | System-wide (`RegisterHotKey`) | Toggle pause/resume from anywhere (`Ctrl+Alt+P` or `Ctrl+Alt+Shift+E`, opt-in). |
+| **Smart Auto-Pause** | Zero-polling foreground check | Optional auto-pause in fullscreen games/videos/presentations (`SHQueryUserNotificationState`) and per-app `excluded_apps` list in `config.toml` (never logs titles/process names). |
+| **Floating OSD Pill** | Click-through native Win32/GDI | Lightweight bottom-center pill showing live Volume/Brightness bars, tab/seek cues, mic/audio mute, and pause state (auto-hides after `900 ms`, `0%` idle CPU). |
 
 ### Native System Tray & Settings UI
 
@@ -20,7 +24,7 @@ Right-click the **EdgeTap** tray icon to:
 - View the **exact active input mode** and backend availability (`Touchpad mode available (RawInput PTP)` vs `Touchpad scoped mode (WM_POINTER)` vs `Screen-edge fallback active (display edges)` vs `Disabled`)
 - Toggle **Enabled** or **Pause Gestures** (resets active state immediately)
 - Switch **Input Mode**
-- Open the sleek **native Win32 Settings window** (Common Controls v6, Per-Monitor DPI V2, dark slate header + teal accent, **live pure-GDI Touchpad Zone Map** updating as you type, Pause & Start with Windows checkboxes, Diagnostics button, custom action preservation, inline status bar, live Test Volume / Test Brightness buttons, Reset Defaults, Save & Apply)
+- Open the sleek **native Win32 Settings window** (Common Controls v6, Per-Monitor DPI V2, dark slate header + teal accent, **live 4-edge pure-GDI Touchpad Zone Map**, Left/Top/Right/Bottom/Corner ratios, Left/Top edge actions, Volume/Brightness sensitivity & invert toggles, global Pause Hotkey, fullscreen auto-pause & OSD toggles, Pause & Start with Windows checkboxes, 21 hotkey presets + Mic Mute + Lock PC, Diagnostics button, custom action preservation, inline status bar, live Test Volume / Test Brightness buttons, Reset Defaults, Save & Apply)
 - Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
 - **Run Diagnostics** (exports privacy-safe report markdown)
 - Toggle **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap`, opt-in only)
@@ -41,7 +45,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
 5. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder).
 
-A portable ZIP (`edgetap-0.5.1-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.6.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 
@@ -83,9 +87,9 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 Outputs:
-- `target\x86_64-pc-windows-msvc\release\Setup.exe` (`~408 KB` clean installer/uninstaller stub with embedded `16/32/48` icons, manifest & `VERSIONINFO`)
-- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`~1.12 MB` stripped, `opt-level = "z"`, no UPX)
-- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`~322 KB` stripped, no UPX)
+- `target\x86_64-pc-windows-msvc\release\Setup.exe` (`408 KB` clean installer/uninstaller stub with embedded `16/32/48` icons, manifest & `VERSIONINFO`)
+- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.18 MB` stripped, `opt-level = "z"`, no UPX)
+- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`322 KB` stripped, no UPX)
 - Run `.\scripts\package.ps1; .\scripts\build-installer.ps1` to generate `dist\EdgeTap-Setup.exe` (only file at `dist\` top level; ZIP and checksums go to `dist\release-assets\`).
 
 ## Documentation

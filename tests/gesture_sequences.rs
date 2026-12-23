@@ -488,3 +488,35 @@ fn update_config_applies_new_zones_and_screen_edge_mode_live() {
             .is_empty()
     );
 }
+
+#[test]
+fn top_and_left_extra_edges_emit_stepped_scroll_tabs_and_seek() {
+    use edgetap::config::EdgeAction;
+    use edgetap::events::EdgeStepKind;
+
+    let mut cfg = EdgeTapConfig::default();
+    cfg.extra_edges.left_action = EdgeAction::ScrollVertical;
+    cfg.extra_edges.top_action = EdgeAction::TabSwitch;
+    cfg.extra_edges.step_ratio = 0.05;
+    let mut engine = GestureEngine::new(cfg, false);
+    let s = snap(50.0, 50.0);
+
+    // Top edge swipe right (x: 0.30 -> 0.50, delta=0.20, deadzone=0.03 => eff=0.17 => 3 tab steps).
+    engine.on_event(contact(0, 0.30, 0.05, ContactPhase::Down, 1, 0), s);
+    let cmds = engine.on_event(contact(0, 0.50, 0.05, ContactPhase::Move, 1, 100), s);
+    let step = cmds.iter().find_map(|c| match c {
+        GestureCommand::StepEdge { kind, steps, .. } => Some((*kind, *steps)),
+        _ => None,
+    });
+    assert_eq!(step, Some((EdgeStepKind::TabSwitch, 3)));
+    engine.on_event(contact(0, 0.50, 0.05, ContactPhase::Up, 1, 150), s);
+
+    // Left edge swipe up (y: 0.60 -> 0.45, delta=0.15, eff=0.12 => 2 scroll notches).
+    engine.on_event(contact(1, 0.05, 0.60, ContactPhase::Down, 1, 300), s);
+    let scmds = engine.on_event(contact(1, 0.05, 0.45, ContactPhase::Move, 1, 400), s);
+    let sstep = scmds.iter().find_map(|c| match c {
+        GestureCommand::StepEdge { kind, steps, .. } => Some((*kind, *steps)),
+        _ => None,
+    });
+    assert_eq!(sstep, Some((EdgeStepKind::ScrollVertical, 2)));
+}

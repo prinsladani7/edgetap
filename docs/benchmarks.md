@@ -1,26 +1,26 @@
-# EdgeTap Measured Performance Benchmarks (`v0.5.1`)
+# EdgeTap Measured Performance Benchmarks (`v0.6.0`)
 
 All numbers below were measured directly on **Dell Inc. Latitude 5420**, **Windows 11 Pro Build `26320` (x64)**, release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, **no UPX packing**), non-elevated.
 
-## Release Binary & Installer Sizes (`v0.5.1`)
+## Release Binary & Installer Sizes (`v0.6.0`)
 
 | Artifact | Size (bytes) | Size (KB / MB) | Notes |
 |---|---:|---:|---|
-| `edgetap.exe` | `1,178,112` | `1,150.5 KB` (`1.124 MB`) | Main native Win32 tray utility (no static `dxva2.dll`, `16/32/48` icons + manifest + `VERSIONINFO`) |
+| `edgetap.exe` | `1,234,432` | `1,205.5 KB` (`1.177 MB`) | Full 4-edge + OSD + Mic Mute + Lock PC + Pause Hotkey + 21 presets (no static `dxva2.dll`) |
 | `ptp_probe.exe` | `329,728` | `322.0 KB` (`0.314 MB`) | Precision Touchpad feasibility probe (`16/32/48` icons + manifest + `VERSIONINFO`) |
 | `Setup.exe` / `Uninstall.exe` | `417,792` | `408.0 KB` (`0.398 MB`) | Clean stub without overlay payload (`16/32/48` icons + manifest + `VERSIONINFO`) |
-| `EdgeTap-Setup.exe` | `~1.88 MB` | Exact bytes in release checksums | Standalone single-file installer (CRC-32 overlay, Standard + Portable modes; only file in `dist\` root) |
+| `EdgeTap-Setup.exe` | `~1.93 MB` | Exact bytes in release checksums | Standalone single-file installer (CRC-32 overlay, Standard + Portable modes; only file in `dist\` root) |
 
-## Idle Resource Usage: `v0.3.0` vs `v0.4.0` vs `v0.5.0` vs `v0.5.1`
+## Idle Resource Usage: `v0.3.0` → `v0.6.0`
 
-| Metric | `v0.3.0` | `v0.4.0` | `v0.5.0` | `v0.5.1` | Notes |
+| Metric | `v0.3.0` | `v0.4.0` | `v0.5.1` | `v0.6.0` | Notes |
 |---|---:|---:|---:|---:|---|
-| Working Set (idle, trimmed) | `15.96 MB` | `5.63 MB` | `12.37 MB` | **`0.35 MB`** | Post-tray `K32EmptyWorkingSet` trims cold pages (`T+3s = 0.27 MB`, `T+13s = 0.35 MB`; rises temporarily while interacting with Settings/COM) |
-| Private Bytes / Commit (idle) | `2.70 MB` | `1.77 MB` | `1.90 MB` | **`1.82 MB`** | Per-edge lazy init ensures normal typing/mousing never wakes `AUDIOSES.DLL` or `fastprox.dll` |
-| Idle CPU delta | `0 ms` (5s) | `0 ms` (10s) | `0.0 ms` (10s) | **`0.0 ms` (10s)** | `0.00%` (fixed `TapResolver::tick` `>=` 1 ms deadline micro-spin) |
-| Threads | `12` | `7` | `4` | **`7`** | Event-driven blocking waits (no polling loops) |
-| Handles | `237` | `143` | `140` | **`146`** | Bounded queues, clean GDI/COM teardown |
-| Loaded DLLs | `43` | `27` | `31` | **`28`** | `AUDIOSES.DLL`, `fastprox.dll`, `dxva2.dll` remain unloaded while idle |
+| Working Set (idle, trimmed) | `15.96 MB` | `5.63 MB` | `0.35 MB` | **`0.34 MB`** | Post-tray `K32EmptyWorkingSet` trims cold pages (`T+3s = 0.27 MB`, `T+13s = 0.34 MB`) |
+| Private Bytes / Commit (idle) | `2.70 MB` | `1.77 MB` | `1.82 MB` | **`1.81 MB`** | Zero extra idle commit for 4-edge engine, OSD, fullscreen pause, hotkey, and 21 presets |
+| Idle CPU delta | `0 ms` (5s) | `0 ms` (10s) | `0.0 ms` (10s) | **`0.0 ms` (10s)** | `0.00%` |
+| Threads | `12` | `7` | `7` | **`7`** | Zero new background threads added |
+| Handles | `237` | `143` | `146` | **`146`** | OSD HWND created lazily and hidden after `900 ms` |
+| Loaded DLLs | `43` | `27` | `28` | **`28`** | `AUDIOSES.DLL`, `fastprox.dll`, `dxva2.dll` remain unloaded while idle |
 
 Optimizations applied in `v0.4.0`–`v0.5.0`:
 - Lazy on-demand `CoreAudioVolume` and `WmiBrightness` initialization (avoids loading `AUDIOSES.DLL`, `fastprox.dll`, `wbem*`, and extra COM RPC pools while idle).
