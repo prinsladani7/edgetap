@@ -27,6 +27,8 @@ const FORBIDDEN_SHELL_EXES: &[&str] = &[
     "cmd.exe",
     "powershell",
     "powershell.exe",
+    "powershell_ise",
+    "powershell_ise.exe",
     "pwsh",
     "pwsh.exe",
     "wscript",
@@ -782,10 +784,12 @@ pub fn validate_launch_target(exe: &str, args: &[String]) -> Result<(), String> 
         );
     }
 
+    // Strip trailing dots and spaces because Windows normalizes e.g. `cmd.exe.` -> `cmd.exe`.
     let file_name = Path::new(trimmed)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(trimmed)
+        .trim_end_matches(['.', ' '])
         .to_ascii_lowercase();
 
     if FORBIDDEN_SHELL_EXES.contains(&file_name.as_str()) {
@@ -929,7 +933,7 @@ pub fn save_config_atomic(path: &Path, config: &EdgeTapConfig) -> Result<(), Con
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("config.toml");
-    let tmp_path = parent.join(format!("{file_name}.tmp"));
+    let tmp_path = parent.join(format!("{file_name}.{}.tmp", std::process::id()));
     let bak_path = parent.join(format!("{file_name}.bak"));
 
     ensure_not_reparse_point(&tmp_path)?;
@@ -947,12 +951,12 @@ pub fn save_config_atomic(path: &Path, config: &EdgeTapConfig) -> Result<(), Con
 
     // Replace existing target safely on Windows via remove+rename fallback if needed.
     #[cfg(windows)]
-    {
-        replace_file_windows(&tmp_path, path)?;
-    }
+    let rename_res = replace_file_windows(&tmp_path, path);
     #[cfg(not(windows))]
-    {
-        fs::rename(&tmp_path, path)?;
+    let rename_res = fs::rename(&tmp_path, path);
+    if let Err(e) = rename_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::Io(e));
     }
 
     Ok(())

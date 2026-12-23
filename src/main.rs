@@ -68,11 +68,16 @@ fn main() {
         return;
     }
 
-    let config_path = args
-        .windows(2)
-        .find(|w| w[0] == "--config")
-        .map(|w| PathBuf::from(&w[1]))
-        .unwrap_or_else(EdgeTapConfig::default_config_path);
+    let config_path = match args.iter().position(|a| a == "--config") {
+        Some(idx) => match args.get(idx + 1) {
+            Some(val) if !val.starts_with('-') => PathBuf::from(val),
+            _ => {
+                eprintln!("Missing or invalid path after --config");
+                std::process::exit(1);
+            }
+        },
+        None => EdgeTapConfig::default_config_path(),
+    };
 
     if args.iter().any(|a| a == "--probe-backends") {
         run_backend_probe(false);
@@ -98,7 +103,11 @@ fn main() {
             }
         };
         let include_dxva2 = args.iter().any(|a| a == "--dxva2");
-        match ctrl.export_diagnostics(include_dxva2) {
+        let diag_res = ctrl.export_diagnostics(include_dxva2);
+        if let Ok(mut inner) = Arc::try_unwrap(ctrl) {
+            inner.shutdown();
+        }
+        match diag_res {
             Ok(path) => {
                 println!("Diagnostic report saved: {}", path.display());
                 if let Ok(md) = std::fs::read_to_string(&path) {
@@ -109,9 +118,6 @@ fn main() {
                 eprintln!("Diagnostics export failed: {e}");
                 std::process::exit(1);
             }
-        }
-        if let Ok(mut inner) = Arc::try_unwrap(ctrl) {
-            inner.shutdown();
         }
         return;
     }

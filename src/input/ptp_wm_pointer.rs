@@ -261,6 +261,15 @@ unsafe extern "system" fn ptr_wnd_proc(
             LRESULT(0)
         }
         WM_STOP_PTR_THREAD => {
+            PTR_CTX.with(|cell| {
+                if let Ok(guard) = cell.try_borrow() {
+                    if let Some(ctx) = guard.as_ref() {
+                        if let Some(reg_win) = ctx.api.register_window {
+                            let _ = unsafe { reg_win(hwnd, BOOL(0)) };
+                        }
+                    }
+                }
+            });
             let _ = unsafe { DestroyWindow(hwnd) };
             LRESULT(0)
         }
@@ -412,9 +421,6 @@ impl InputAdapter for WmPointerPtpAdapter {
                     unsafe { DispatchMessageW(&msg) };
                 }
 
-                if let Some(reg_win) = api.register_window {
-                    let _ = unsafe { reg_win(hwnd, BOOL(0)) };
-                }
                 PTR_CTX.with(|cell| {
                     *cell.borrow_mut() = None;
                 });

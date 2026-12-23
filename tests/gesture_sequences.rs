@@ -452,3 +452,39 @@ fn latitude_5420_hid_physical_units_decode_correctly() {
     assert_eq!(normalize_logical(0, 0, 1336), Some(0.0));
     assert_eq!(normalize_logical(1336, 0, 1336), Some(1.0));
 }
+
+#[test]
+fn tap_press_expires_at_exact_deadline_without_busy_spin() {
+    let mut engine = GestureEngine::new(EdgeTapConfig::default(), false);
+    let s = snap(50.0, 50.0);
+    // Start a press in TopLeft (default tap_max_duration_ms = 250).
+    engine.on_event(contact(0, 0.05, 0.05, ContactPhase::Down, 1, 100), s);
+    assert_eq!(engine.next_deadline_ms(), Some(350));
+    // Ticking at exact deadline 350 MUST clear Pressed state and deadline so recv_timeout won't spin.
+    assert!(taps(&engine.on_tick(350)).is_empty());
+    assert_eq!(engine.next_deadline_ms(), None);
+    assert_eq!(engine.state_name(), "Idle");
+}
+
+#[test]
+fn update_config_applies_new_zones_and_screen_edge_mode_live() {
+    let mut cfg = EdgeTapConfig::default();
+    let mut engine = GestureEngine::new(cfg.clone(), false);
+    let s = snap(50.0, 50.0);
+
+    // At default right_edge_ratio = 0.12, x=0.80 is Center (no volume command).
+    engine.on_event(contact(0, 0.80, 0.60, ContactPhase::Down, 1, 0), s);
+    assert!(
+        volumes(&engine.on_event(contact(0, 0.80, 0.30, ContactPhase::Move, 1, 150), s)).is_empty()
+    );
+    engine.on_event(contact(0, 0.80, 0.30, ContactPhase::Up, 1, 200), s);
+
+    // Widening right_edge_ratio to 0.25 and reloading config MUST activate x=0.80 live.
+    cfg.zones.right_edge_ratio = 0.25;
+    engine.update_config(cfg, true);
+    engine.on_event(contact(0, 0.80, 0.60, ContactPhase::Down, 1, 300), s);
+    assert!(
+        !volumes(&engine.on_event(contact(0, 0.80, 0.30, ContactPhase::Move, 1, 450), s))
+            .is_empty()
+    );
+}

@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, HHOOK, MSG, MSLLHOOKSTRUCT,
     PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN, SetWindowsHookExW, TranslateMessage,
@@ -39,8 +40,24 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(ctx) = guard.as_mut() {
                         match msg {
-                            WM_LBUTTONDOWN => ctx.button_down = true,
+                            WM_LBUTTONDOWN => {
+                                // Refresh primary display bounds on press so resolution/DPI changes apply live.
+                                ctx.screen_w =
+                                    unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as f32;
+                                ctx.screen_h =
+                                    unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as f32;
+                                ctx.button_down = true;
+                            }
                             WM_LBUTTONUP => ctx.button_down = false,
+                            WM_MOUSEMOVE if ctx.button_down => {
+                                // Clear stuck button state if UAC/elevation swallowed WM_LBUTTONUP.
+                                if (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16)
+                                    & 0x8000
+                                    == 0
+                                {
+                                    ctx.button_down = false;
+                                }
+                            }
                             _ => {}
                         }
                         let ev = InputEvent::ScreenPointer {

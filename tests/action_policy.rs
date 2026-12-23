@@ -5,9 +5,13 @@ use edgetap::config::{validate_launch_target, validate_url_target};
 #[test]
 fn rejects_shell_interpreters_scripts_and_chaining() {
     assert!(validate_launch_target("cmd.exe", &["/c".into(), "echo hi".into()]).is_err());
+    assert!(validate_launch_target("cmd.exe.", &[]).is_err());
+    assert!(validate_launch_target("powershell.exe ", &[]).is_err());
+    assert!(validate_launch_target("powershell_ise.exe", &[]).is_err());
     assert!(validate_launch_target("C:\\Windows\\System32\\powershell.exe", &[]).is_err());
     assert!(validate_launch_target("pwsh.exe", &[]).is_err());
     assert!(validate_launch_target("script.bat", &[]).is_err());
+    assert!(validate_launch_target("script.bat.", &[]).is_err());
     assert!(validate_launch_target("evil.ps1", &[]).is_err());
     assert!(validate_launch_target("notepad.exe & calc.exe", &[]).is_err());
     assert!(validate_launch_target("notepad.exe\0bad", &[]).is_err());

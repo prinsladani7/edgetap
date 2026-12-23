@@ -41,7 +41,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
 5. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder).
 
-A portable ZIP (`edgetap-0.5.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.5.1-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 
@@ -83,9 +83,9 @@ cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 Outputs:
-- `target\x86_64-pc-windows-msvc\release\Setup.exe` (`391.5 KB` clean installer/uninstaller stub with embedded icon, manifest & `VERSIONINFO`)
-- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`1.10 MB` stripped, `opt-level = "z"`, no UPX)
-- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`312.5 KB` stripped, no UPX)
+- `target\x86_64-pc-windows-msvc\release\Setup.exe` (`~408 KB` clean installer/uninstaller stub with embedded `16/32/48` icons, manifest & `VERSIONINFO`)
+- `target\x86_64-pc-windows-msvc\release\edgetap.exe` (`~1.12 MB` stripped, `opt-level = "z"`, no UPX)
+- `target\x86_64-pc-windows-msvc\release\ptp_probe.exe` (`~322 KB` stripped, no UPX)
 - Run `.\scripts\package.ps1; .\scripts\build-installer.ps1` to generate `dist\EdgeTap-Setup.exe` (only file at `dist\` top level; ZIP and checksums go to `dist\release-assets\`).
 
 ## Documentation

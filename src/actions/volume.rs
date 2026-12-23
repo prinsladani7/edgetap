@@ -205,7 +205,7 @@ impl ComAudioState {
             s
         });
 
-        if self.cached_endpoint_id == dev_id {
+        if dev_id.is_some() && self.cached_endpoint_id == dev_id {
             if let Some(vol) = self.cached_volume.clone() {
                 return Ok(vol);
             }

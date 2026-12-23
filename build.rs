@@ -36,34 +36,32 @@ fn main() {
     res.extend_from_slice(&[0xFF, 0xFF, 0x00, 0x00]); // Name = 0
     res.extend_from_slice(&[0u8; 16]); // DataVersion, MemoryFlags, LanguageId, Version, Characteristics
 
-    // 1. Multi-resolution icon (16x16 = ID 1, 32x32 = ID 2)
+    // 1. Multi-resolution icon (16x16 = ID 1, 32x32 = ID 2, 48x48 = ID 3)
     let icon16 = build_ico_dib(16);
     let icon32 = build_ico_dib(32);
+    let icon48 = build_ico_dib(48);
     append_res_entry(&mut res, 3, 1, 0x0409, &icon16); // RT_ICON #1
     append_res_entry(&mut res, 3, 2, 0x0409, &icon32); // RT_ICON #2
+    append_res_entry(&mut res, 3, 3, 0x0409, &icon48); // RT_ICON #3
 
     let mut group = Vec::new();
     group.extend_from_slice(&0u16.to_le_bytes()); // reserved
     group.extend_from_slice(&1u16.to_le_bytes()); // type = icon
-    group.extend_from_slice(&2u16.to_le_bytes()); // count = 2
-    // GRPICONDIRENTRY for 16x16 (14 bytes each)
-    group.push(16);
-    group.push(16);
-    group.push(0);
-    group.push(0);
-    group.extend_from_slice(&1u16.to_le_bytes());
-    group.extend_from_slice(&32u16.to_le_bytes());
-    group.extend_from_slice(&(icon16.len() as u32).to_le_bytes());
-    group.extend_from_slice(&1u16.to_le_bytes()); // resource ID 1
-    // GRPICONDIRENTRY for 32x32
-    group.push(32);
-    group.push(32);
-    group.push(0);
-    group.push(0);
-    group.extend_from_slice(&1u16.to_le_bytes());
-    group.extend_from_slice(&32u16.to_le_bytes());
-    group.extend_from_slice(&(icon32.len() as u32).to_le_bytes());
-    group.extend_from_slice(&2u16.to_le_bytes()); // resource ID 2
+    group.extend_from_slice(&3u16.to_le_bytes()); // count = 3
+    for (sz, data_len, id) in [
+        (16u8, icon16.len(), 1u16),
+        (32u8, icon32.len(), 2u16),
+        (48u8, icon48.len(), 3u16),
+    ] {
+        group.push(sz);
+        group.push(sz);
+        group.push(0);
+        group.push(0);
+        group.extend_from_slice(&1u16.to_le_bytes());
+        group.extend_from_slice(&32u16.to_le_bytes());
+        group.extend_from_slice(&(data_len as u32).to_le_bytes());
+        group.extend_from_slice(&id.to_le_bytes());
+    }
     append_res_entry(&mut res, 14, 1, 0x0409, &group); // RT_GROUP_ICON #1
 
     // 2. Application Manifest (Common Controls v6 + PerMonitorV2 + asInvoker)

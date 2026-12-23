@@ -8,7 +8,7 @@ use windows::Win32::System::Com::{
     RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
 use windows::Win32::System::Ole::SafeArrayGetElement;
-use windows::Win32::System::Rpc::{RPC_C_AUTHN_NONE, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
+use windows::Win32::System::Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE};
 use windows::Win32::System::Variant::{VARIANT, VT_I4, VT_UI1, VT_UI4};
 use windows::Win32::System::Wmi::{
     IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
@@ -317,6 +317,20 @@ impl ComWmiState {
     }
 
     fn set_percent(&mut self, requested: u8) -> Result<u8, BackendError> {
+        match self.set_percent_once(requested) {
+            Ok(v) => Ok(v),
+            Err(BackendError::Platform { .. }) => {
+                // Reconnect WMI session once after sleep/display topology invalidation.
+                self.services = None;
+                self.cached_target = None;
+                self.refresh()?;
+                self.set_percent_once(requested)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn set_percent_once(&mut self, requested: u8) -> Result<u8, BackendError> {
         if self.cached_target.is_none() {
             self.refresh()?;
         }
@@ -421,11 +435,11 @@ impl ComWmiState {
 
         // Verify readback cleanly; retry briefly if panel firmware updates CurrentBrightness asynchronously.
         let mut readback = self.get_current().unwrap_or(snapped);
-        for _ in 0..3 {
+        for _ in 0..4 {
             if readback == snapped {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(25));
             if let Ok(cur) = self.get_current() {
                 readback = cur;
             } else {
@@ -618,7 +632,6 @@ fn brightness_worker_loop(
             None,
         )
     };
-    let _ = RPC_C_AUTHN_NONE;
 
     let mut state = ComWmiState::new();
     let _ = init_tx.send(Ok(()));

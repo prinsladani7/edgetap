@@ -208,7 +208,8 @@ impl TapResolver {
             }
             SequenceState::Pressed(_) => {
                 if let Some(press) = self.press {
-                    if now_ms.saturating_sub(press.start_ms) > self.cfg.max_duration_ms {
+                    // Use `>=` to match `next_deadline_ms()` and prevent a 1 ms busy-spin at deadline.
+                    if now_ms.saturating_sub(press.start_ms) >= self.cfg.max_duration_ms {
                         self.reset();
                     }
                 }

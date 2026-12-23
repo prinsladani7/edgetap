@@ -21,25 +21,27 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem,
+    GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, BS_AUTOCHECKBOX, CBS_DROPDOWNLIST, CreateIconIndirect, CreatePopupMenu,
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW,
-    ES_AUTOHSCROLL, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
+    AppendMenuW, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CBS_DROPDOWNLIST, CreateIconIndirect,
+    CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
+    DispatchMessageW, ES_AUTOHSCROLL, GetClientRect, GetCursorPos, GetMessageW, GetSystemMetrics,
     GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL, ICONINFO,
     IsDialogMessageW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MF_CHECKED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL, SendMessageW,
-    SetForegroundWindow, SetWindowTextW, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DISPLAYCHANGE, WM_ERASEBKGND,
-    WM_LBUTTONDBLCLK, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WNDCLASSW,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SW_SHOWNORMAL,
+    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_NULL, WM_PAINT, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WM_SETFONT, WM_SETICON, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::PCWSTR;
 
@@ -82,30 +84,36 @@ const CMD_RUN_DIAGNOSTICS: usize = 2023;
 const CMD_TOGGLE_AUTOSTART: usize = 2024;
 const CMD_EXIT: usize = 2099;
 
-// Settings dialog control IDs
-const ID_BTN_SAVE: usize = 3001;
+// Settings dialog control IDs (1=IDOK -> Enter saves, 2=IDCANCEL -> Esc closes)
+const ID_BTN_SAVE: usize = 1;
+const ID_BTN_CLOSE: usize = 2;
 const ID_BTN_RESET: usize = 3002;
 const ID_BTN_TEST_VOL: usize = 3003;
 const ID_BTN_TEST_BRI: usize = 3004;
 const ID_BTN_OPEN_TOML: usize = 3005;
 const ID_BTN_DIAG: usize = 3006;
-const ID_BTN_CLOSE: usize = 3007;
 const ID_ED_RIGHT: usize = 3010;
 const ID_ED_BOTTOM: usize = 3011;
 const ID_ED_CORNER: usize = 3012;
 const ID_CHK_PAUSE: usize = 3020;
 const ID_CHK_AUTOSTART: usize = 3021;
+const ID_CHK_VOL: usize = 3022;
+const ID_CHK_BRI: usize = 3023;
 
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_SETCURSEL: u32 = 0x014E;
 const CB_ADDSTRING: u32 = 0x0143;
+const CB_DELETESTRING: u32 = 0x0144;
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 const BST_CHECKED: usize = 1;
 const EN_CHANGE: usize = 0x0300;
+const EM_SETMARGINS: u32 = 0x00D3;
+const EC_LEFTMARGIN_RIGHTMARGIN: usize = 0x0003;
 const STM_SETIMAGE: u32 = 0x0172;
 const IMAGE_ICON: usize = 1;
 const SS_ICON: u32 = 0x0000_0003;
+const COL_DISABLED_STRIP: COLORREF = COLORREF(0x0069_5547); // muted slate when disabled
 
 const ACTION_PRESET_LABELS: &[&str] = &[
     "None",
@@ -118,6 +126,10 @@ const ACTION_PRESET_LABELS: &[&str] = &[
     "Hotkey: Win+D",
     "Hotkey: Win+E",
     "Hotkey: Alt+Tab",
+    "Hotkey: Volume Mute",
+    "Hotkey: Media Next",
+    "Hotkey: Media Prev",
+    "Hotkey: Media Stop",
 ];
 
 fn action_to_preset_index(action: &ActionConfig) -> Option<usize> {
@@ -150,7 +162,19 @@ fn action_to_preset_index(action: &ActionConfig) -> Option<usize> {
         ActionConfig::RunHotkey {
             preset: HotkeyPreset::AltTab,
         } => Some(9),
-        _ => None, // Custom action — preserved via extra "Custom (keep existing)" entry!
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::VolumeMute,
+        } => Some(10),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaNext,
+        } => Some(11),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaPrev,
+        } => Some(12),
+        ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaStop,
+        } => Some(13),
+        _ => None, // Custom action — preserved via extra "Custom: ..." entry!
     }
 }
 
@@ -182,6 +206,18 @@ fn preset_index_to_action(idx: usize) -> Option<ActionConfig> {
         9 => Some(ActionConfig::RunHotkey {
             preset: HotkeyPreset::AltTab,
         }),
+        10 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::VolumeMute,
+        }),
+        11 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaNext,
+        }),
+        12 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaPrev,
+        }),
+        13 => Some(ActionConfig::RunHotkey {
+            preset: HotkeyPreset::MediaStop,
+        }),
         _ => None, // Custom item selected -> keep existing ActionConfig untouched!
     }
 }
@@ -191,7 +227,7 @@ struct SettingsHandles {
     dpi: u32,
     header_mode_lbl: HWND,
     inline_status: HWND,
-    inline_status_is_err: bool,
+    inline_status_tone: u8, // 0 = neutral muted, 1 = success green, 2 = error red
     chk_vol: HWND,
     chk_bri: HWND,
     chk_auto_fb: HWND,
@@ -214,10 +250,13 @@ struct SettingsHandles {
     font_bold: HFONT,
     font_reg: HFONT,
     font_small: HFONT,
-    // Preview state (fractions 0.03..0.35) updated live on EN_CHANGE.
+    // Preview state (fractions 0.03..0.35) updated live on EN_CHANGE & toggle checkboxes.
     prev_right: f32,
     prev_bottom: f32,
     prev_corner: f32,
+    prev_vol_enabled: bool,
+    prev_bri_enabled: bool,
+    initial_corner_text: String,
 }
 
 impl SettingsHandles {
@@ -386,10 +425,10 @@ fn remove_tray_icon(state: &TrayState) {
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
 }
 
-fn open_with_shell(target: &str) {
+fn open_with_shell(target: &str) -> Result<(), String> {
     let verb = wide("open");
     let path = wide(target);
-    let _ = unsafe {
+    let h = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
@@ -399,6 +438,14 @@ fn open_with_shell(target: &str) {
             SW_SHOWNORMAL,
         )
     };
+    if h.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not open '{}' (ShellExecuteW code {}).",
+            target, h.0 as isize
+        ))
+    }
 }
 
 fn show_msg(parent: HWND, title: &str, body: &str, error: bool) {
@@ -552,6 +599,8 @@ fn show_context_menu(state: &mut TrayState) {
             None,
         )
     };
+    // Win32 KB135788: ensure tray popup menu dismisses cleanly when user clicks elsewhere.
+    let _ = unsafe { PostMessageW(Some(state.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
     let _ = unsafe { DestroyMenu(menu) };
 
     if cmd.0 != 0 {
@@ -577,10 +626,22 @@ fn handle_tray_command(state: &mut TrayState, cmd_id: usize) {
         CMD_MODE_SCREEN_EDGE => switch_mode(state, InputMode::ScreenEdgeFallback),
         CMD_MODE_DISABLED => switch_mode(state, InputMode::Disabled),
         CMD_OPEN_SETTINGS => open_or_refresh_settings_window(state),
-        CMD_OPEN_CONFIG => open_with_shell(&state.controller.config_path().to_string_lossy()),
-        CMD_OPEN_FOLDER => open_with_shell(&state.controller.config_dir().to_string_lossy()),
+        CMD_OPEN_CONFIG => {
+            if let Err(e) = open_with_shell(&state.controller.config_path().to_string_lossy()) {
+                show_msg(state.hwnd, "EdgeTap Config", &e, true);
+            }
+        }
+        CMD_OPEN_FOLDER => {
+            if let Err(e) = open_with_shell(&state.controller.config_dir().to_string_lossy()) {
+                show_msg(state.hwnd, "EdgeTap Config Folder", &e, true);
+            }
+        }
         CMD_RUN_DIAGNOSTICS => match state.controller.export_diagnostics(false) {
-            Ok(path) => open_with_shell(&path.to_string_lossy()),
+            Ok(path) => {
+                if let Err(e) = open_with_shell(&path.to_string_lossy()) {
+                    show_msg(state.hwnd, "EdgeTap Diagnostics", &e, true);
+                }
+            }
             Err(e) => show_msg(state.hwnd, "EdgeTap Diagnostics", &e, true),
         },
         CMD_TOGGLE_AUTOSTART => {
@@ -661,12 +722,34 @@ fn make_ctrl(
     hwnd
 }
 
-fn set_inline_status(sh: &mut SettingsHandles, text: &str, is_err: bool) {
-    sh.inline_status_is_err = is_err;
+fn set_inline_status(sh: &mut SettingsHandles, text: &str, tone: u8) {
+    sh.inline_status_tone = tone;
     let w = wide(text);
     unsafe {
         let _ = SetWindowTextW(sh.inline_status, PCWSTR(w.as_ptr()));
         let _ = InvalidateRect(Some(sh.inline_status), None, true);
+    }
+}
+
+fn calc_window_size_for_client(
+    client_w_96: i32,
+    client_h_96: i32,
+    style: WINDOW_STYLE,
+    dpi: u32,
+) -> (i32, i32) {
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: scale_dpi(client_w_96, dpi),
+        bottom: scale_dpi(client_h_96, dpi),
+    };
+    if unsafe { AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), dpi) }.is_ok() {
+        (rc.right - rc.left, rc.bottom - rc.top)
+    } else {
+        (
+            scale_dpi(client_w_96 + 16, dpi),
+            scale_dpi(client_h_96 + 39, dpi),
+        )
     }
 }
 
@@ -692,12 +775,13 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
     };
     unsafe { RegisterClassW(&wc) };
 
-    let win_w = 780i32;
-    let win_h = 560i32;
+    let dpi = unsafe { GetDpiForSystem() }.max(96);
+    let style = WS_CAPTION | WS_SYSMENU;
+    let (win_w, win_h) = calc_window_size_for_client(768, 526, style, dpi);
     let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let init_x = ((scr_w - win_w) / 2).max(20);
-    let init_y = ((scr_h - win_h) / 2).max(20);
+    let init_x = ((scr_w - win_w) / 2).max(16);
+    let init_y = ((scr_h - win_h) / 2).max(16);
 
     let title = wide("EdgeTap Settings");
     let hwnd = match unsafe {
@@ -705,7 +789,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
             WINDOW_EX_STYLE(0),
             cname,
             PCWSTR(title.as_ptr()),
-            WS_CAPTION | WS_SYSMENU,
+            style,
             init_x,
             init_y,
             win_w,
@@ -721,24 +805,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
     };
 
     enable_dark_caption(hwnd);
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    if dpi != 96 {
-        let sw = scale_dpi(win_w, dpi);
-        let sh = scale_dpi(win_h, dpi);
-        let sx = ((scr_w - sw) / 2).max(16);
-        let sy = ((scr_h - sh) / 2).max(16);
-        let _ = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
-                hwnd,
-                None,
-                sx,
-                sy,
-                sw,
-                sh,
-                Default::default(),
-            )
-        };
-    }
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(dpi);
 
     if !state.icon.is_invalid() {
         unsafe {
@@ -859,7 +926,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         329,
         250,
         22,
-        0,
+        ID_CHK_VOL,
         font_reg,
     );
     let chk_bri = make_ctrl(
@@ -872,7 +939,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         354,
         260,
         22,
-        0,
+        ID_CHK_BRI,
         font_reg,
     );
     let chk_autostart = make_ctrl(
@@ -936,7 +1003,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         hwnd,
         dpi,
         "STATIC",
-        "INPUT MODE & CALIBRATION",
+        "INPUT MODE && CALIBRATION",
         base,
         rx,
         88,
@@ -1128,6 +1195,24 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         0,
         font_reg,
     );
+    let pad = scale_dpi(4, dpi) as usize;
+    for ed in [
+        ed_right,
+        ed_bottom,
+        ed_corner,
+        ed_deadzone,
+        ed_tap_dur,
+        ed_tap_int,
+    ] {
+        unsafe {
+            SendMessageW(
+                ed,
+                EM_SETMARGINS,
+                Some(WPARAM(EC_LEFTMARGIN_RIGHTMARGIN)),
+                Some(LPARAM(((pad << 16) | pad) as isize)),
+            );
+        }
+    }
 
     let _ = make_ctrl(
         hwnd,
@@ -1256,7 +1341,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         dpi,
         "BUTTON",
         "Save && Apply",
-        base | WS_TABSTOP.0,
+        base | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
         646,
         486,
         102,
@@ -1270,7 +1355,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         dpi,
         header_mode_lbl,
         inline_status,
-        inline_status_is_err: false,
+        inline_status_tone: 0,
         chk_vol,
         chk_bri,
         chk_auto_fb,
@@ -1295,6 +1380,9 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
         prev_right: 0.12,
         prev_bottom: 0.12,
         prev_corner: 0.18,
+        prev_vol_enabled: true,
+        prev_bri_enabled: true,
+        initial_corner_text: String::new(),
     };
     populate_settings_controls(&mut sh, &state.controller);
     state.settings = Some(sh);
@@ -1302,9 +1390,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
     let _ = unsafe { SetForegroundWindow(hwnd) };
 }
 
-fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController>) {
+fn refresh_settings_header(sh: &SettingsHandles, ctrl: &Arc<AppController>) {
     let status = ctrl.input_status();
-    let cfg = ctrl.config();
     let hdr_txt = format!(
         "{}  |  Audio: {}  |  Brightness: {}",
         status.label,
@@ -1313,6 +1400,11 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
     );
     let sw = wide(&hdr_txt);
     let _ = unsafe { SetWindowTextW(sh.header_mode_lbl, PCWSTR(sw.as_ptr())) };
+}
+
+fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController>) {
+    let cfg = ctrl.config();
+    refresh_settings_header(sh, ctrl);
 
     let mode_idx = match cfg.app.input_mode {
         InputMode::PtpPreferred => 0,
@@ -1368,10 +1460,9 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
         sh.ed_bottom,
         &format!("{:.0}", cfg.zones.bottom_edge_ratio * 100.0),
     );
-    set_edit(
-        sh.ed_corner,
-        &format!("{:.0}", cfg.zones.corner_width_ratio * 100.0),
-    );
+    let corner_txt = format!("{:.0}", cfg.zones.corner_width_ratio * 100.0);
+    set_edit(sh.ed_corner, &corner_txt);
+    sh.initial_corner_text = corner_txt;
     set_edit(
         sh.ed_deadzone,
         &format!("{:.1}", cfg.recognition.drag_deadzone_ratio * 100.0),
@@ -1385,6 +1476,8 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
     sh.prev_right = cfg.zones.right_edge_ratio;
     sh.prev_bottom = cfg.zones.bottom_edge_ratio;
     sh.prev_corner = cfg.zones.corner_width_ratio;
+    sh.prev_vol_enabled = cfg.volume.enabled;
+    sh.prev_bri_enabled = cfg.brightness.enabled;
 
     let pairs = [
         (Corner::TopLeft, TapCount::Double),
@@ -1397,6 +1490,18 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
         (Corner::BottomRight, TapCount::Triple),
     ];
     for (idx, (corner, tc)) in pairs.iter().enumerate() {
+        // Remove any stale custom entry so changes made in config.toml always show accurately.
+        if sh.has_custom_slot[idx] {
+            unsafe {
+                SendMessageW(
+                    sh.cmb_actions[idx],
+                    CB_DELETESTRING,
+                    Some(WPARAM(ACTION_PRESET_LABELS.len())),
+                    Some(LPARAM(0)),
+                );
+            }
+            sh.has_custom_slot[idx] = false;
+        }
         let act = cfg.actions.get(*corner, *tc);
         match action_to_preset_index(act) {
             Some(sel) => unsafe {
@@ -1409,19 +1514,14 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
             },
             None => {
                 // Preserve custom action (e.g. open_url or custom launch_app) instead of wiping to None!
-                if !sh.has_custom_slot[idx] {
-                    let lbl = wide(&format!("Custom: {}", act.summary()));
-                    unsafe {
-                        SendMessageW(
-                            sh.cmb_actions[idx],
-                            CB_ADDSTRING,
-                            Some(WPARAM(0)),
-                            Some(LPARAM(lbl.as_ptr() as isize)),
-                        );
-                    }
-                    sh.has_custom_slot[idx] = true;
-                }
+                let lbl = wide(&format!("Custom: {}", act.summary()));
                 unsafe {
+                    SendMessageW(
+                        sh.cmb_actions[idx],
+                        CB_ADDSTRING,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(lbl.as_ptr() as isize)),
+                    );
                     SendMessageW(
                         sh.cmb_actions[idx],
                         CB_SETCURSEL,
@@ -1429,6 +1529,7 @@ fn populate_settings_controls(sh: &mut SettingsHandles, ctrl: &Arc<AppController
                         Some(LPARAM(0)),
                     );
                 }
+                sh.has_custom_slot[idx] = true;
             }
         }
     }
@@ -1446,6 +1547,10 @@ fn refresh_zone_preview(sh: &mut SettingsHandles) {
     sh.prev_right = parse_clamped(sh.ed_right, sh.prev_right);
     sh.prev_bottom = parse_clamped(sh.ed_bottom, sh.prev_bottom);
     sh.prev_corner = parse_clamped(sh.ed_corner, sh.prev_corner);
+    sh.prev_vol_enabled =
+        unsafe { SendMessageW(sh.chk_vol, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
+    sh.prev_bri_enabled =
+        unsafe { SendMessageW(sh.chk_bri, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED;
     let rc = RECT {
         left: scale_dpi(18, sh.dpi),
         top: scale_dpi(106, sh.dpi),
@@ -1531,8 +1636,14 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
     let bh = ((ph as f32) * sh.prev_bottom) as i32;
     let pad_in = scale_dpi(3, d);
 
-    // Right-edge Volume strip (between top-right and bottom-right corners)
-    let br_vol = unsafe { CreateSolidBrush(COL_VOL_FILL) };
+    // Right-edge Volume strip (muted gray when disabled in checkbox)
+    let br_vol = unsafe {
+        CreateSolidBrush(if sh.prev_vol_enabled {
+            COL_VOL_FILL
+        } else {
+            COL_DISABLED_STRIP
+        })
+    };
     let vol_rc = RECT {
         left: px + pw - rw,
         top: py + ch + pad_in,
@@ -1543,8 +1654,14 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
         unsafe { FillRect(hdc, &vol_rc, br_vol) };
     }
 
-    // Bottom-edge Brightness strip (between bottom-left and bottom-right corners)
-    let br_bri = unsafe { CreateSolidBrush(COL_BRI_FILL) };
+    // Bottom-edge Brightness strip (muted gray when disabled in checkbox)
+    let br_bri = unsafe {
+        CreateSolidBrush(if sh.prev_bri_enabled {
+            COL_BRI_FILL
+        } else {
+            COL_DISABLED_STRIP
+        })
+    };
     let bri_rc = RECT {
         left: px + cw + pad_in,
         top: py + ph - bh,
@@ -1608,22 +1725,30 @@ fn paint_settings_chrome(sh: &SettingsHandles, hdc: HDC, client: &RECT) {
     }
     unsafe {
         SetTextColor(hdc, COL_HEADER_BG);
-        let mut v_rc = vol_rc;
-        let mut v_txt = wide("V");
-        let _ = DrawTextW(
-            hdc,
-            &mut v_txt,
-            &mut v_rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-        let mut b_rc = bri_rc;
-        let mut b_txt = wide("Brightness");
-        let _ = DrawTextW(
-            hdc,
-            &mut b_txt,
-            &mut b_rc,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
+        if (vol_rc.right - vol_rc.left) >= scale_dpi(14, d)
+            && (vol_rc.bottom - vol_rc.top) >= scale_dpi(16, d)
+        {
+            let mut v_rc = vol_rc;
+            let mut v_txt = wide("V");
+            let _ = DrawTextW(
+                hdc,
+                &mut v_txt,
+                &mut v_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+        if (bri_rc.bottom - bri_rc.top) >= scale_dpi(14, d)
+            && (bri_rc.right - bri_rc.left) >= scale_dpi(60, d)
+        {
+            let mut b_rc = bri_rc;
+            let mut b_txt = wide("Brightness");
+            let _ = DrawTextW(
+                hdc,
+                &mut b_txt,
+                &mut b_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
     }
 
     unsafe {
@@ -1692,9 +1817,13 @@ fn save_from_settings(state: &mut TrayState) {
     let result = (|| -> Result<(), String> {
         cfg.zones.right_edge_ratio = parse_pct(sh.ed_right, "Right %")?;
         cfg.zones.bottom_edge_ratio = parse_pct(sh.ed_bottom, "Bottom %")?;
-        let corner = parse_pct(sh.ed_corner, "Corner %")?;
-        cfg.zones.corner_width_ratio = corner;
-        cfg.zones.corner_height_ratio = corner;
+        let corner_raw = get_edit(sh.ed_corner);
+        // Preserve distinct corner_width_ratio / corner_height_ratio from config.toml if unchanged.
+        if corner_raw.trim() != sh.initial_corner_text.trim() {
+            let corner = parse_pct(sh.ed_corner, "Corner %")?;
+            cfg.zones.corner_width_ratio = corner;
+            cfg.zones.corner_height_ratio = corner;
+        }
         cfg.recognition.drag_deadzone_ratio = parse_pct(sh.ed_deadzone, "Deadzone %")?;
         cfg.recognition.tap_max_duration_ms = parse_u64(sh.ed_tap_dur, "Tap ms")?;
         cfg.recognition.tap_interval_ms = parse_u64(sh.ed_tap_int, "Gap ms")?;
@@ -1726,12 +1855,12 @@ fn save_from_settings(state: &mut TrayState) {
             add_or_update_tray_icon(state, true);
             if let Some(sh2) = &mut state.settings {
                 populate_settings_controls(sh2, &state.controller);
-                set_inline_status(sh2, "Saved and applied cleanly.", false);
+                set_inline_status(sh2, "Saved and applied cleanly.", 1);
             }
         }
         Err(e) => {
             if let Some(sh2) = &mut state.settings {
-                set_inline_status(sh2, &e, true);
+                set_inline_status(sh2, &e, 2);
             }
         }
     }
@@ -1800,15 +1929,19 @@ unsafe extern "system" fn settings_wnd_proc(
                         );
                     }
                     sh.br_header
-                } else if pt.y >= footer_y && ctrl == sh.inline_status {
+                } else if pt.y >= footer_y {
                     unsafe {
                         SetBkColor(hdc, COL_FOOTER_BG);
                         SetTextColor(
                             hdc,
-                            if sh.inline_status_is_err {
-                                COL_STATUS_ERR
+                            if ctrl == sh.inline_status {
+                                match sh.inline_status_tone {
+                                    2 => COL_STATUS_ERR,
+                                    1 => COL_STATUS_OK,
+                                    _ => COL_TEXT_MUTED,
+                                }
                             } else {
-                                COL_STATUS_OK
+                                COL_TEXT_DARK
                             },
                         );
                     }
@@ -1839,6 +1972,11 @@ unsafe extern "system" fn settings_wnd_proc(
                             return;
                         }
                         match id {
+                            ID_CHK_VOL | ID_CHK_BRI => {
+                                if let Some(sh) = &mut state.settings {
+                                    refresh_zone_preview(sh);
+                                }
+                            }
                             ID_CHK_PAUSE => {
                                 if let Some(sh) = &state.settings {
                                     let p = unsafe {
@@ -1848,6 +1986,7 @@ unsafe extern "system" fn settings_wnd_proc(
                                         == BST_CHECKED;
                                     state.controller.set_paused(p);
                                     add_or_update_tray_icon(state, true);
+                                    refresh_settings_header(sh, &state.controller);
                                 }
                             }
                             ID_CHK_AUTOSTART => {
@@ -1868,9 +2007,9 @@ unsafe extern "system" fn settings_wnd_proc(
                                             } else {
                                                 "Autostart disabled."
                                             },
-                                            false,
+                                            1,
                                         ),
-                                        Err(e) => set_inline_status(sh, &e.to_string(), true),
+                                        Err(e) => set_inline_status(sh, &e.to_string(), 2),
                                     }
                                 }
                             }
@@ -1879,55 +2018,64 @@ unsafe extern "system" fn settings_wnd_proc(
                                 let def = EdgeTapConfig::default();
                                 if let Err(e) = state.controller.save_and_reload_config(def) {
                                     if let Some(sh) = &mut state.settings {
-                                        set_inline_status(sh, &e, true);
+                                        set_inline_status(sh, &e, 2);
                                     }
                                 } else {
                                     add_or_update_tray_icon(state, true);
                                     if let Some(sh) = &mut state.settings {
                                         populate_settings_controls(sh, &state.controller);
-                                        set_inline_status(sh, "Reset to defaults.", false);
+                                        set_inline_status(sh, "Reset to defaults.", 1);
                                     }
                                 }
                             }
                             ID_BTN_TEST_VOL => {
                                 let r = state.controller.test_volume_pulse();
                                 if let Some(sh) = &mut state.settings {
+                                    refresh_settings_header(sh, &state.controller);
                                     match r {
-                                        Ok(m) => {
-                                            populate_settings_controls(sh, &state.controller);
-                                            set_inline_status(sh, &m, false);
-                                        }
-                                        Err(e) => set_inline_status(sh, &e, true),
+                                        Ok(m) => set_inline_status(sh, &m, 1),
+                                        Err(e) => set_inline_status(sh, &e, 2),
                                     }
                                 }
                             }
                             ID_BTN_TEST_BRI => {
                                 let r = state.controller.test_brightness_pulse();
                                 if let Some(sh) = &mut state.settings {
+                                    refresh_settings_header(sh, &state.controller);
                                     match r {
-                                        Ok(m) => {
-                                            populate_settings_controls(sh, &state.controller);
-                                            set_inline_status(sh, &m, false);
-                                        }
-                                        Err(e) => set_inline_status(sh, &e, true),
+                                        Ok(m) => set_inline_status(sh, &m, 1),
+                                        Err(e) => set_inline_status(sh, &e, 2),
                                     }
                                 }
                             }
                             ID_BTN_DIAG => match state.controller.export_diagnostics(false) {
                                 Ok(path) => {
-                                    open_with_shell(&path.to_string_lossy());
+                                    let open_res = open_with_shell(&path.to_string_lossy());
                                     if let Some(sh) = &mut state.settings {
-                                        set_inline_status(sh, "Diagnostics report opened.", false);
+                                        match open_res {
+                                            Ok(()) => set_inline_status(
+                                                sh,
+                                                "Diagnostics report opened.",
+                                                1,
+                                            ),
+                                            Err(e) => set_inline_status(sh, &e, 2),
+                                        }
                                     }
                                 }
                                 Err(e) => {
                                     if let Some(sh) = &mut state.settings {
-                                        set_inline_status(sh, &e, true);
+                                        set_inline_status(sh, &e, 2);
                                     }
                                 }
                             },
                             ID_BTN_OPEN_TOML => {
-                                open_with_shell(&state.controller.config_path().to_string_lossy());
+                                if let Err(e) = open_with_shell(
+                                    &state.controller.config_path().to_string_lossy(),
+                                ) {
+                                    if let Some(sh) = &mut state.settings {
+                                        set_inline_status(sh, &e, 2);
+                                    }
+                                }
                             }
                             ID_BTN_CLOSE => {
                                 if let Some(sh) = state.settings.take() {
@@ -1981,7 +2129,7 @@ unsafe extern "system" fn tray_wnd_proc(
         match msg {
             WM_TRAY_CALLBACK => {
                 let ev = lparam.0 as u32;
-                if ev == WM_RBUTTONUP {
+                if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                     show_context_menu(state);
                 } else if ev == WM_LBUTTONDBLCLK {
                     open_or_refresh_settings_window(state);

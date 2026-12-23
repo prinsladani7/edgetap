@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
 
@@ -216,19 +216,49 @@ pub fn is_autostart_enabled() -> bool {
         return false;
     }
     let mut size = 0u32;
+    let mut reg_type = REG_VALUE_TYPE(0);
     let exists = unsafe {
         RegQueryValueExW(
             hkey,
             PCWSTR(valname.as_ptr()),
             None,
-            None,
+            Some(&mut reg_type),
             None,
             Some(&mut size),
         )
     }
-    .is_ok();
+    .is_ok()
+        && reg_type == REG_SZ
+        && size >= 4;
+    let valid = if exists {
+        let mut buf = vec![0u8; size as usize];
+        if unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(valname.as_ptr()),
+                None,
+                Some(&mut reg_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            )
+        }
+        .is_ok()
+        {
+            let words: Vec<u16> = buf
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let raw = String::from_utf16_lossy(&words);
+            let trimmed = raw.trim_end_matches('\0').trim().trim_matches('"');
+            !trimmed.is_empty() && Path::new(trimmed).exists()
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let _ = unsafe { RegCloseKey(hkey) };
-    exists
+    valid
 }
 
 /// Enable or disable per-user autostart by writing/removing ONLY the `EdgeTap` value.
@@ -284,6 +314,7 @@ pub struct AppController {
     config_dir: PathBuf,
     config_report: Mutex<ConfigLoadReport>,
     config: Mutex<EdgeTapConfig>,
+    shared_engine_cfg: Arc<Mutex<(EdgeTapConfig, bool)>>,
     logger: LocalLogger,
     enabled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
@@ -326,16 +357,11 @@ impl AppController {
         }
 
         // Lazy on-demand backends: keep AUDIOSES/fastprox/COM RPC pools unloaded during idle startup.
+        // Keep brightness_lazy allocated even if currently disabled so enabling it in Settings works live.
         let audio_lazy = Arc::new(LazyCoreAudio::new());
         let volume: Option<Arc<dyn VolumeControl>> = Some(audio_lazy.clone());
-        let brightness_lazy = if cfg.brightness.backend == BrightnessBackendKind::WmiInternalFirst {
-            Some(Arc::new(LazyWmiBrightness::new()))
-        } else {
-            None
-        };
-        let brightness: Option<Arc<dyn BrightnessControl>> = brightness_lazy
-            .as_ref()
-            .map(|b| Arc::clone(b) as Arc<dyn BrightnessControl>);
+        let brightness_lazy = Arc::new(LazyWmiBrightness::new());
+        let brightness: Option<Arc<dyn BrightnessControl>> = Some(brightness_lazy.clone());
 
         let enabled = Arc::new(AtomicBool::new(cfg.app.start_enabled));
         let paused = Arc::new(AtomicBool::new(false));
@@ -369,7 +395,8 @@ impl AppController {
         let eng_dropped_actions = Arc::clone(&dropped_actions);
         let eng_cfg = cfg.clone();
         let eng_log = logger.clone();
-        let allow_screen_edge = cfg.app.input_mode == InputMode::ScreenEdgeFallback;
+        let allow_screen_edge = cfg.app.input_mode == InputMode::ScreenEdgeFallback
+            || cfg.app.allow_screen_edge_auto_fallback;
         let shared_engine_cfg = Arc::new(Mutex::new((eng_cfg, allow_screen_edge)));
         let engine_cfg_ref = Arc::clone(&shared_engine_cfg);
 
@@ -398,6 +425,7 @@ impl AppController {
             config_dir,
             config_report: Mutex::new(report),
             config: Mutex::new(cfg.clone()),
+            shared_engine_cfg,
             logger,
             enabled,
             paused,
@@ -410,12 +438,11 @@ impl AppController {
             volume,
             brightness,
             audio_lazy: Some(audio_lazy),
-            brightness_lazy,
+            brightness_lazy: Some(brightness_lazy),
             engine_thread: Some(engine_thread),
             action_thread: Some(action_thread),
         });
 
-        let _ = shared_engine_cfg;
         controller.apply_input_mode(cfg.app.input_mode, cfg.app.allow_screen_edge_auto_fallback);
         trim_working_set();
         Ok(controller)
@@ -482,6 +509,9 @@ impl AppController {
 
     /// Non-waking status label for the tray context menu (avoids loading WMI DLLs on right-click).
     pub fn brightness_menu_status(&self) -> &'static str {
+        if self.config().brightness.backend == BrightnessBackendKind::Disabled {
+            return "Disabled";
+        }
         match &self.brightness_lazy {
             Some(l) => match l.peek() {
                 Some(b) if b.capabilities().writable => "Ready",
@@ -510,6 +540,9 @@ impl AppController {
     }
 
     pub fn brightness_status_text(&self) -> String {
+        if self.config().brightness.backend == BrightnessBackendKind::Disabled {
+            return "Disabled in configuration.".to_string();
+        }
         match &self.brightness {
             Some(b) => b.capabilities().status_message,
             None => "Brightness control unavailable for this panel/driver; volume gestures remain enabled.".to_string(),
@@ -543,10 +576,21 @@ impl AppController {
         cfg.app.input_mode = mode;
         save_config_atomic(&self.config_path, &cfg).map_err(|e| e.to_string())?;
         let auto = cfg.app.allow_screen_edge_auto_fallback;
+        let allow_screen_edge = mode == InputMode::ScreenEdgeFallback || auto;
         *self.config.lock().unwrap_or_else(|p| p.into_inner()) = cfg.clone();
+        if let Ok(mut rep) = self.config_report.lock() {
+            rep.config = cfg.clone();
+        }
+        *self
+            .shared_engine_cfg
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = (cfg.clone(), allow_screen_edge);
         let _ = self
             .action_tx
             .try_send(ActionJob::ReloadExecutor(Box::new(cfg)));
+        let _ = self
+            .event_tx
+            .try_send(InputEvent::Reset(ResetReason::ConfigReloaded));
         self.apply_input_mode(mode, auto);
         Ok(())
     }
@@ -555,12 +599,17 @@ impl AppController {
         save_config_atomic(&self.config_path, &new_cfg).map_err(|e| e.to_string())?;
         let mode = new_cfg.app.input_mode;
         let auto = new_cfg.app.allow_screen_edge_auto_fallback;
+        let allow_screen_edge = mode == InputMode::ScreenEdgeFallback || auto;
         *self.config.lock().unwrap_or_else(|p| p.into_inner()) = new_cfg.clone();
         if let Ok(mut rep) = self.config_report.lock() {
             rep.config = new_cfg.clone();
             rep.issues.clear();
             rep.used_fallback_defaults = false;
         }
+        *self
+            .shared_engine_cfg
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = (new_cfg.clone(), allow_screen_edge);
         let _ = self
             .action_tx
             .try_send(ActionJob::ReloadExecutor(Box::new(new_cfg)));
@@ -579,11 +628,15 @@ impl AppController {
             .as_ref()
             .ok_or_else(|| "Audio backend unavailable".to_string())?;
         let orig = vol.get_scalar().map_err(|e| e.to_string())?;
+        if !orig.is_finite() {
+            return Err("Audio backend returned non-finite volume level".to_string());
+        }
         let delta = if orig > 0.90 { -0.02 } else { 0.02 };
         let target = (orig + delta).clamp(0.0, 1.0);
         vol.set_scalar(target).map_err(|e| e.to_string())?;
         let readback = vol.get_scalar().map_err(|e| e.to_string())?;
-        vol.set_scalar(orig).map_err(|e| e.to_string())?;
+        vol.set_scalar(orig)
+            .map_err(|e| format!("Test succeeded, but restoring volume failed: {e}"))?;
         Ok(format!(
             "Volume OK: {:.0}% -> {:.0}% -> restored {:.0}%",
             orig * 100.0,
@@ -593,6 +646,9 @@ impl AppController {
     }
 
     pub fn test_brightness_pulse(&self) -> Result<String, String> {
+        if self.config().brightness.backend == BrightnessBackendKind::Disabled {
+            return Err("Brightness backend is disabled in configuration".to_string());
+        }
         let bri = self
             .brightness
             .as_ref()
@@ -600,9 +656,11 @@ impl AppController {
         let orig = bri.get_current().map_err(|e| e.to_string())?;
         let target = if orig >= 98 { orig - 2 } else { orig + 2 };
         let readback = bri.set_percent(target).map_err(|e| e.to_string())?;
-        let _ = bri.set_percent(orig);
+        let restored = bri
+            .set_percent(orig)
+            .map_err(|e| format!("Test succeeded, but restoring brightness failed: {e}"))?;
         Ok(format!(
-            "Brightness OK: {orig}% -> {readback}% -> restored {orig}%"
+            "Brightness OK: {orig}% -> {readback}% -> restored {restored}%"
         ))
     }
 
@@ -820,23 +878,38 @@ fn gesture_worker_loop(
     logger: LocalLogger,
 ) {
     let epoch = Instant::now();
-    let (init_cfg, init_screen) = cfg_state.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    let mut engine = GestureEngine::new(init_cfg, init_screen);
+    let (mut cur_cfg, init_screen) = cfg_state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let mut zones = crate::gesture::ZoneMap::from(&cur_cfg.zones);
+    let mut engine = GestureEngine::new(cur_cfg.clone(), init_screen);
     let mut cached_snapshot = SystemSnapshot::default();
-    let mut last_snapshot_refresh: Option<Instant> = None;
+    let mut last_vol_refresh: Option<Instant> = None;
+    let mut last_bri_refresh: Option<Instant> = None;
 
-    let refresh_snapshot = |snap: &mut SystemSnapshot, last: &mut Option<Instant>| {
-        // Refresh cached baseline at most once per 400ms so gesture begin stays fast & drift-free.
-        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
-            return;
+    let refresh_for_edge = |edge: crate::config::Edge,
+                            cfg: &EdgeTapConfig,
+                            snap: &mut SystemSnapshot,
+                            last_vol: &mut Option<Instant>,
+                            last_bri: &mut Option<Instant>| {
+        // Only wake lazy Core Audio / WMI backends when a finger actually begins inside that strip!
+        if cfg.volume.enabled
+            && cfg.volume.edge == edge
+            && !last_vol.is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+        {
+            if let Some(v) = &volume {
+                snap.volume_percent = v.get_scalar().ok().map(|s| s * 100.0);
+            }
+            *last_vol = Some(Instant::now());
         }
-        if let Some(v) = &volume {
-            snap.volume_percent = v.get_scalar().ok().map(|s| s * 100.0);
+        if cfg.brightness.enabled
+            && cfg.brightness.backend != BrightnessBackendKind::Disabled
+            && cfg.brightness.edge == edge
+            && !last_bri.is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+        {
+            if let Some(b) = &brightness {
+                snap.brightness_percent = b.get_current().ok().map(f32::from);
+            }
+            *last_bri = Some(Instant::now());
         }
-        if let Some(b) = &brightness {
-            snap.brightness_percent = b.get_current().ok().map(f32::from);
-        }
-        *last = Some(Instant::now());
     };
 
     loop {
@@ -855,29 +928,58 @@ fn gesture_worker_loop(
             Ok(InputEvent::Reset(ResetReason::ConfigReloaded)) => {
                 let (new_cfg, allow_screen) =
                     cfg_state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                zones = crate::gesture::ZoneMap::from(&new_cfg.zones);
+                cur_cfg = new_cfg.clone();
                 engine.update_config(new_cfg, allow_screen);
-                last_snapshot_refresh = None;
+                last_vol_refresh = None;
+                last_bri_refresh = None;
             }
             Ok(ev) => {
                 if !enabled.load(Ordering::Acquire) || paused.load(Ordering::Acquire) {
                     engine.reset();
                     continue;
                 }
-                if matches!(
-                    ev,
-                    InputEvent::Contact(ref c) if c.phase == crate::events::ContactPhase::Down
-                ) || matches!(
-                    ev,
+                match &ev {
+                    InputEvent::Contact(c) if c.phase == crate::events::ContactPhase::Down => {
+                        if let Some((nx, ny)) = c.as_touchpad_normalized() {
+                            if let crate::gesture::Zone::Edge(edge) = zones.classify(nx, ny) {
+                                refresh_for_edge(
+                                    edge,
+                                    &cur_cfg,
+                                    &mut cached_snapshot,
+                                    &mut last_vol_refresh,
+                                    &mut last_bri_refresh,
+                                );
+                            }
+                        }
+                    }
                     InputEvent::ScreenPointer {
+                        x,
+                        y,
+                        screen_width,
+                        screen_height,
                         button_down: true,
                         ..
+                    } if cur_cfg.app.input_mode == InputMode::ScreenEdgeFallback
+                        || cur_cfg.app.allow_screen_edge_auto_fallback =>
+                    {
+                        if let crate::gesture::Zone::Edge(edge) =
+                            zones.classify_screen_edge(*x, *y, *screen_width, *screen_height)
+                        {
+                            refresh_for_edge(
+                                edge,
+                                &cur_cfg,
+                                &mut cached_snapshot,
+                                &mut last_vol_refresh,
+                                &mut last_bri_refresh,
+                            );
+                        }
                     }
-                ) {
-                    refresh_snapshot(&mut cached_snapshot, &mut last_snapshot_refresh);
+                    _ => {}
                 }
 
                 // Coalesce burst `Move` events if more are already waiting in the channel? Keep order safe
-                // for Down/Up/Cancel/FrameSync; feed directly since channel bound is 512 and engine is O(1).
+                // for Down/Up/Cancel/FrameSync; feed directly since channel bound is 256 and engine is O(1).
                 let cmds = engine.on_event(ev, cached_snapshot);
                 dispatch_commands(
                     cmds,
