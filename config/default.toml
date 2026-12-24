@@ -15,8 +15,8 @@ start_with_windows = false
 show_notifications = true
 # Lightweight click-through native Win32 floating OSD feedback pill (auto-hides after 900 ms)
 show_osd = true
-# Auto-pause gestures when a fullscreen game, video, or presentation is active
-pause_in_fullscreen = true
+# Optional: auto-pause gestures when a fullscreen game or presentation is active
+pause_in_fullscreen = false
 # Optional foreground executable basenames to ignore (case-insensitive, never logged)
 excluded_apps = []
 # ptp_preferred | ptp_raw_input | ptp_wm_pointer | screen_edge_fallback | disabled

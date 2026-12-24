@@ -299,7 +299,7 @@ impl Default for AppSection {
             start_with_windows: false,
             show_notifications: true,
             show_osd: true,
-            pause_in_fullscreen: true,
+            pause_in_fullscreen: false,
             excluded_apps: Vec::new(),
             input_mode: InputMode::PtpPreferred,
             allow_screen_edge_auto_fallback: false,

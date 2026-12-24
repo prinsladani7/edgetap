@@ -1290,24 +1290,50 @@ mod win_setup {
         N.get_or_init(|| "EdgeTapUninstallWizardV5\0".encode_utf16().collect())
     }
 
-    fn set_status(ui: &mut SetupUi, text: &str, tone: u8) {
-        ui.status_tone = tone;
+    fn set_status_hwnd(status_hwnd: HWND, text: &str) {
         let w = wide(text);
         unsafe {
-            let _ = SetWindowTextW(ui.status, PCWSTR(w.as_ptr()));
-            let _ = InvalidateRect(Some(ui.status), None, true);
+            let _ = SetWindowTextW(status_hwnd, PCWSTR(w.as_ptr()));
+            let _ = InvalidateRect(Some(status_hwnd), None, true);
         }
     }
 
-    fn sync_mode_checkboxes(ui: &SetupUi) {
-        let std_mode = !is_checked(ui.rad_portable);
-        unsafe {
-            let _ = EnableWindow(ui.chk_desktop, std_mode);
-            let _ = EnableWindow(ui.chk_start_menu, std_mode);
-            let _ = EnableWindow(ui.chk_apps_list, std_mode);
-            let _ = EnableWindow(ui.chk_autostart, std_mode);
-            let lbl = wide(if std_mode { "Install" } else { "Extract" });
-            let _ = SetWindowTextW(ui.btn_install, PCWSTR(lbl.as_ptr()));
+    fn set_setup_status(text: &str, tone: u8) {
+        // Update tone BEFORE releasing the borrow so synchronous WM_CTLCOLORSTATIC sees it immediately.
+        let status_hwnd = SETUP_UI.with(|c| {
+            let mut b = c.try_borrow_mut().ok()?;
+            let ui = b.as_mut()?;
+            ui.status_tone = tone;
+            Some(ui.status)
+        });
+        if let Some(h) = status_hwnd {
+            set_status_hwnd(h, text);
+        }
+    }
+
+    fn sync_mode_checkboxes() {
+        let handles = SETUP_UI.with(|c| {
+            let b = c.try_borrow().ok()?;
+            let ui = b.as_ref()?;
+            Some((
+                ui.rad_portable,
+                ui.chk_desktop,
+                ui.chk_start_menu,
+                ui.chk_apps_list,
+                ui.chk_autostart,
+                ui.btn_install,
+            ))
+        });
+        if let Some((rad_p, chk_d, chk_s, chk_a, chk_auto, btn_i)) = handles {
+            let std_mode = !is_checked(rad_p);
+            unsafe {
+                let _ = EnableWindow(chk_d, std_mode);
+                let _ = EnableWindow(chk_s, std_mode);
+                let _ = EnableWindow(chk_a, std_mode);
+                let _ = EnableWindow(chk_auto, std_mode);
+                let lbl = wide(if std_mode { "Install" } else { "Extract" });
+                let _ = SetWindowTextW(btn_i, PCWSTR(lbl.as_ptr()));
+            }
         }
     }
 
@@ -1377,17 +1403,19 @@ mod win_setup {
                 let mut client = RECT::default();
                 let _ = unsafe { GetClientRect(hwnd, &mut client) };
                 SETUP_UI.with(|c| {
-                    if let Some(ui) = c.borrow().as_ref() {
-                        paint_card_chrome(
-                            hdc,
-                            &client,
-                            ui.dpi,
-                            72,
-                            416,
-                            ui.br_header,
-                            ui.br_body,
-                            ui.br_footer,
-                        );
+                    if let Ok(b) = c.try_borrow() {
+                        if let Some(ui) = b.as_ref() {
+                            paint_card_chrome(
+                                hdc,
+                                &client,
+                                ui.dpi,
+                                72,
+                                416,
+                                ui.br_header,
+                                ui.br_body,
+                                ui.br_footer,
+                            );
+                        }
                     }
                 });
                 let _ = unsafe { EndPaint(hwnd, &ps) };
@@ -1397,10 +1425,8 @@ mod win_setup {
                 let hdc = HDC(wparam.0 as *mut c_void);
                 let ctrl = HWND(lparam.0 as *mut c_void);
                 let brush = SETUP_UI.with(|c| {
-                    let b = c.borrow();
-                    let Some(ui) = b.as_ref() else {
-                        return HBRUSH::default();
-                    };
+                    let b = c.try_borrow().ok()?;
+                    let ui = b.as_ref()?;
                     let mut rc = RECT::default();
                     let _ = unsafe { GetWindowRect(ctrl, &mut rc) };
                     let mut pt = POINT {
@@ -1422,13 +1448,13 @@ mod win_setup {
                                 },
                             );
                         }
-                        ui.br_header
+                        Some(ui.br_header)
                     } else if pt.y >= ftr_y {
                         unsafe {
                             SetBkColor(hdc, COL_FOOTER_BG);
                             SetTextColor(hdc, COL_TEXT_DARK);
                         }
-                        ui.br_footer
+                        Some(ui.br_footer)
                     } else if ctrl == ui.status {
                         unsafe {
                             SetBkColor(hdc, COL_BODY_BG);
@@ -1441,16 +1467,19 @@ mod win_setup {
                                 },
                             );
                         }
-                        ui.br_body
+                        Some(ui.br_body)
                     } else {
                         unsafe {
                             SetBkColor(hdc, COL_BODY_BG);
                             SetTextColor(hdc, COL_TEXT_DARK);
                         }
-                        ui.br_body
+                        Some(ui.br_body)
                     }
                 });
-                LRESULT(brush.0 as isize)
+                match brush {
+                    Some(br) => LRESULT(br.0 as isize),
+                    None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+                }
             }
             WM_SETUP_PROGRESS => {
                 let pct = wparam.0.min(100);
@@ -1458,35 +1487,35 @@ mod win_setup {
                     .get()
                     .and_then(|m| m.lock().ok().map(|s| s.clone()))
                     .unwrap_or_default();
-                SETUP_UI.with(|c| {
-                    if let Some(ui) = c.borrow_mut().as_mut() {
-                        unsafe {
-                            SendMessageW(
-                                ui.progress,
-                                PBM_SETPOS,
-                                Some(WPARAM(pct)),
-                                Some(LPARAM(0)),
-                            );
-                        }
-                        set_status(ui, &text, 0);
-                    }
+                let progress_hwnd = SETUP_UI.with(|c| {
+                    let b = c.try_borrow().ok()?;
+                    b.as_ref().map(|ui| ui.progress)
                 });
+                if let Some(p) = progress_hwnd {
+                    unsafe {
+                        SendMessageW(p, PBM_SETPOS, Some(WPARAM(pct)), Some(LPARAM(0)));
+                    }
+                }
+                set_setup_status(&text, 0);
                 LRESULT(0)
             }
             WM_SETUP_DONE => {
                 let res = SHARED_DONE_RESULT
                     .get()
                     .and_then(|m| m.lock().ok().and_then(|mut o| o.take()));
-                SETUP_UI.with(|c| {
-                    if let Some(ui) = c.borrow_mut().as_mut() {
-                        ui.installing = false;
-                        unsafe {
-                            let _ = EnableWindow(ui.btn_install, true);
-                            let _ = EnableWindow(ui.btn_cancel, true);
-                            let _ = EnableWindow(ui.btn_browse, true);
-                        }
-                    }
+                let handles = SETUP_UI.with(|c| {
+                    let mut b = c.try_borrow_mut().ok()?;
+                    let ui = b.as_mut()?;
+                    ui.installing = false;
+                    Some((ui.btn_install, ui.btn_cancel, ui.btn_browse, ui.progress))
                 });
+                if let Some((btn_i, btn_c, btn_b, _)) = handles {
+                    unsafe {
+                        let _ = EnableWindow(btn_i, true);
+                        let _ = EnableWindow(btn_c, true);
+                        let _ = EnableWindow(btn_b, true);
+                    }
+                }
                 match res {
                     Some(Ok((summary, has_warnings))) => {
                         if has_warnings {
@@ -1514,19 +1543,12 @@ mod win_setup {
                         let _ = unsafe { DestroyWindow(hwnd) };
                     }
                     Some(Err(err)) => {
-                        SETUP_UI.with(|c| {
-                            if let Some(ui) = c.borrow_mut().as_mut() {
-                                unsafe {
-                                    SendMessageW(
-                                        ui.progress,
-                                        PBM_SETPOS,
-                                        Some(WPARAM(0)),
-                                        Some(LPARAM(0)),
-                                    );
-                                }
-                                set_status(ui, "Setup failed. See details in dialog.", 2);
+                        if let Some((_, _, _, prog)) = handles {
+                            unsafe {
+                                SendMessageW(prog, PBM_SETPOS, Some(WPARAM(0)), Some(LPARAM(0)));
                             }
-                        });
+                        }
+                        set_setup_status("Setup failed. See details in dialog.", 2);
                         msg_box(hwnd, "EdgeTap Setup Error", &err, true);
                     }
                     None => {}
@@ -1537,56 +1559,94 @@ mod win_setup {
                 let id = wparam.0 & 0xFFFF;
                 match id {
                     ID_RADIO_STANDARD | ID_RADIO_PORTABLE => {
-                        SETUP_UI.with(|c| {
-                            if let Some(ui) = c.borrow().as_ref() {
-                                sync_mode_checkboxes(ui);
-                            }
-                        });
+                        sync_mode_checkboxes();
                     }
                     ID_BTN_BROWSE => {
                         if let Some(chosen) = browse_folder(hwnd) {
-                            SETUP_UI.with(|c| {
-                                if let Some(ui) = c.borrow().as_ref() {
-                                    let w = wide(&chosen.to_string_lossy());
-                                    let _ =
-                                        unsafe { SetWindowTextW(ui.ed_dir, PCWSTR(w.as_ptr())) };
-                                }
+                            let ed = SETUP_UI.with(|c| {
+                                c.try_borrow()
+                                    .ok()
+                                    .and_then(|b| b.as_ref().map(|u| u.ed_dir))
                             });
+                            if let Some(ed_dir) = ed {
+                                let w = wide(&chosen.to_string_lossy());
+                                let _ = unsafe { SetWindowTextW(ed_dir, PCWSTR(w.as_ptr())) };
+                            }
                         }
                     }
                     ID_BTN_INSTALL => {
-                        let maybe_opts = SETUP_UI.with(|c| {
-                            let mut b = c.borrow_mut();
-                            let ui = b.as_mut()?;
+                        // Snapshot handles and drop RefCell borrow BEFORE any Win32 call that can re-enter WndProc!
+                        let snap = SETUP_UI.with(|c| {
+                            let b = c.try_borrow().ok()?;
+                            let ui = b.as_ref()?;
                             if ui.installing {
                                 return None;
                             }
+                            Some((
+                                ui.source_dir.clone(),
+                                ui.ed_dir,
+                                ui.rad_portable,
+                                ui.chk_desktop,
+                                ui.chk_start_menu,
+                                ui.chk_autostart,
+                                ui.chk_apps_list,
+                                ui.chk_launch,
+                                ui.btn_install,
+                                ui.btn_cancel,
+                                ui.btn_browse,
+                            ))
+                        });
+                        if let Some((
+                            source_dir,
+                            ed_dir,
+                            rad_portable,
+                            chk_desktop,
+                            chk_start_menu,
+                            chk_autostart,
+                            chk_apps_list,
+                            chk_launch,
+                            btn_install,
+                            btn_cancel,
+                            btn_browse,
+                        )) = snap
+                        {
                             let opts = InstallOptions {
-                                source_dir: ui.source_dir.clone(),
-                                install_dir: PathBuf::from(get_text(ui.ed_dir).trim()),
-                                portable: is_checked(ui.rad_portable),
-                                desktop_shortcut: is_checked(ui.chk_desktop),
-                                start_menu_shortcut: is_checked(ui.chk_start_menu),
-                                autostart: is_checked(ui.chk_autostart),
-                                register_app: is_checked(ui.chk_apps_list),
-                                launch_after: is_checked(ui.chk_launch),
+                                source_dir,
+                                install_dir: PathBuf::from(get_text(ed_dir).trim()),
+                                portable: is_checked(rad_portable),
+                                desktop_shortcut: is_checked(chk_desktop),
+                                start_menu_shortcut: is_checked(chk_start_menu),
+                                autostart: is_checked(chk_autostart),
+                                register_app: is_checked(chk_apps_list),
+                                launch_after: is_checked(chk_launch),
                                 desktop_dir_override: None,
                                 programs_dir_override: None,
                             };
                             if let Err(err) = validate_install_dir(&opts.install_dir) {
-                                set_status(ui, &err, 2);
-                                return None;
+                                set_setup_status(&err, 2);
+                                return LRESULT(0);
                             }
-                            ui.installing = true;
+                            let claimed = SETUP_UI.with(|c| {
+                                if let Ok(mut b) = c.try_borrow_mut() {
+                                    if let Some(ui) = b.as_mut() {
+                                        if !ui.installing {
+                                            ui.installing = true;
+                                            return true;
+                                        }
+                                    }
+                                }
+                                false
+                            });
+                            if !claimed {
+                                return LRESULT(0);
+                            }
                             unsafe {
-                                let _ = EnableWindow(ui.btn_install, false);
-                                let _ = EnableWindow(ui.btn_cancel, false);
-                                let _ = EnableWindow(ui.btn_browse, false);
+                                let _ = EnableWindow(btn_install, false);
+                                let _ = EnableWindow(btn_cancel, false);
+                                let _ = EnableWindow(btn_browse, false);
                             }
-                            set_status(ui, "Starting setup...", 0);
-                            Some(opts)
-                        });
-                        if let Some(opts) = maybe_opts {
+                            set_setup_status("Starting setup...", 0);
+
                             let hwnd_raw = hwnd.0 as usize;
                             let _ = SHARED_PROGRESS_MSG.get_or_init(|| Mutex::new(String::new()));
                             let _ = SHARED_DONE_RESULT.get_or_init(|| Mutex::new(None));
@@ -1624,8 +1684,11 @@ mod win_setup {
                         }
                     }
                     ID_BTN_CANCEL => {
-                        let busy =
-                            SETUP_UI.with(|c| c.borrow().as_ref().is_some_and(|u| u.installing));
+                        let busy = SETUP_UI.with(|c| {
+                            c.try_borrow()
+                                .ok()
+                                .is_some_and(|b| b.as_ref().is_some_and(|u| u.installing))
+                        });
                         if !busy {
                             let _ = unsafe { DestroyWindow(hwnd) };
                         }
@@ -1635,7 +1698,11 @@ mod win_setup {
                 LRESULT(0)
             }
             WM_CLOSE => {
-                let busy = SETUP_UI.with(|c| c.borrow().as_ref().is_some_and(|u| u.installing));
+                let busy = SETUP_UI.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .is_some_and(|b| b.as_ref().is_some_and(|u| u.installing))
+                });
                 if busy {
                     let _ = unsafe {
                         MessageBoxW(
@@ -1672,17 +1739,19 @@ mod win_setup {
                 let mut client = RECT::default();
                 let _ = unsafe { GetClientRect(hwnd, &mut client) };
                 UNINSTALL_UI.with(|c| {
-                    if let Some(ui) = c.borrow().as_ref() {
-                        paint_card_chrome(
-                            hdc,
-                            &client,
-                            ui.dpi,
-                            64,
-                            166,
-                            ui.br_header,
-                            ui.br_body,
-                            ui.br_footer,
-                        );
+                    if let Ok(b) = c.try_borrow() {
+                        if let Some(ui) = b.as_ref() {
+                            paint_card_chrome(
+                                hdc,
+                                &client,
+                                ui.dpi,
+                                64,
+                                166,
+                                ui.br_header,
+                                ui.br_body,
+                                ui.br_footer,
+                            );
+                        }
                     }
                 });
                 let _ = unsafe { EndPaint(hwnd, &ps) };
@@ -1692,10 +1761,8 @@ mod win_setup {
                 let hdc = HDC(wparam.0 as *mut c_void);
                 let ctrl = HWND(lparam.0 as *mut c_void);
                 let brush = UNINSTALL_UI.with(|c| {
-                    let b = c.borrow();
-                    let Some(ui) = b.as_ref() else {
-                        return HBRUSH::default();
-                    };
+                    let b = c.try_borrow().ok()?;
+                    let ui = b.as_ref()?;
                     let mut rc = RECT::default();
                     let _ = unsafe { GetWindowRect(ctrl, &mut rc) };
                     let mut pt = POINT {
@@ -1709,29 +1776,33 @@ mod win_setup {
                             SetBkColor(hdc, COL_HEADER_BG);
                             SetTextColor(hdc, COL_TEXT_LIGHT);
                         }
-                        ui.br_header
+                        Some(ui.br_header)
                     } else if pt.y >= ftr_y {
                         unsafe {
                             SetBkColor(hdc, COL_FOOTER_BG);
                             SetTextColor(hdc, COL_TEXT_DARK);
                         }
-                        ui.br_footer
+                        Some(ui.br_footer)
                     } else {
                         unsafe {
                             SetBkColor(hdc, COL_BODY_BG);
                             SetTextColor(hdc, COL_TEXT_DARK);
                         }
-                        ui.br_body
+                        Some(ui.br_body)
                     }
                 });
-                LRESULT(brush.0 as isize)
+                match brush {
+                    Some(br) => LRESULT(br.0 as isize),
+                    None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+                }
             }
             WM_COMMAND => {
                 let id = wparam.0 & 0xFFFF;
                 match id {
                     ID_BTN_UNINSTALL => {
                         let opts = UNINSTALL_UI.with(|c| {
-                            c.borrow().as_ref().map(|ui| UninstallOptions {
+                            let b = c.try_borrow().ok()?;
+                            b.as_ref().map(|ui| UninstallOptions {
                                 install_dir: ui.install_dir.clone(),
                                 delete_settings: is_checked(ui.chk_delete_settings),
                                 desktop_dir_override: None,

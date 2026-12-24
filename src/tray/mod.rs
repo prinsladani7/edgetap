@@ -632,22 +632,27 @@ fn show_msg(parent: HWND, title: &str, body: &str, error: bool) {
     let _ = unsafe { MessageBoxW(Some(parent), PCWSTR(b.as_ptr()), PCWSTR(t.as_ptr()), flags) };
 }
 
-fn show_context_menu(state: &mut TrayState) {
+struct PopupSnapshot {
+    hwnd: HWND,
+    controller: Arc<AppController>,
+}
+
+fn show_context_menu(snap: &PopupSnapshot) -> usize {
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return;
+        return 0;
     };
-    let status = state.controller.input_status();
-    let enabled = state.controller.is_enabled();
-    let paused = state.controller.is_paused();
-    let cfg = state.controller.config();
+    let status = snap.controller.input_status();
+    let enabled = snap.controller.is_enabled();
+    let paused = snap.controller.is_paused();
+    let cfg = snap.controller.config();
 
     let hdr = wide(&format!("Mode: {}", status.label));
     let _ = unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(hdr.as_ptr())) };
 
     let feat = wide(&format!(
         "Vol: {}  |  Bright: {}",
-        state.controller.audio_menu_status(),
-        state.controller.brightness_menu_status()
+        snap.controller.audio_menu_status(),
+        snap.controller.brightness_menu_status()
     ));
     let _ = unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(feat.as_ptr())) };
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
@@ -778,7 +783,7 @@ fn show_context_menu(state: &mut TrayState) {
 
     let mut pt = POINT::default();
     let _ = unsafe { GetCursorPos(&mut pt) };
-    let _ = unsafe { SetForegroundWindow(state.hwnd) };
+    let _ = unsafe { SetForegroundWindow(snap.hwnd) };
     let cmd = unsafe {
         TrackPopupMenu(
             menu,
@@ -786,92 +791,127 @@ fn show_context_menu(state: &mut TrayState) {
             pt.x,
             pt.y,
             Some(0),
-            state.hwnd,
+            snap.hwnd,
             None,
         )
     };
     // Win32 KB135788: ensure tray popup menu dismisses cleanly when user clicks elsewhere.
-    let _ = unsafe { PostMessageW(Some(state.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
+    let _ = unsafe { PostMessageW(Some(snap.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
     let _ = unsafe { DestroyMenu(menu) };
 
-    if cmd.0 != 0 {
-        handle_tray_command(state, cmd.0 as usize);
-    }
+    cmd.0.max(0) as usize
 }
 
-fn handle_tray_command(state: &mut TrayState, cmd_id: usize) {
+fn dispatch_tray_command_unlocked(snap: &PopupSnapshot, cmd_id: usize) {
     match cmd_id {
         CMD_TOGGLE_ENABLED => {
-            let next = !state.controller.is_enabled();
-            state.controller.set_enabled(next);
-            add_or_update_tray_icon(state, true);
+            let next = !snap.controller.is_enabled();
+            snap.controller.set_enabled(next);
+            TRAY_STATE.with(|c| {
+                if let Ok(g) = c.try_borrow() {
+                    if let Some(st) = g.as_ref() {
+                        add_or_update_tray_icon(st, true);
+                    }
+                }
+            });
         }
         CMD_TOGGLE_PAUSE => {
-            let next = !state.controller.is_paused();
-            state.controller.set_paused(next);
-            add_or_update_tray_icon(state, true);
+            let next = !snap.controller.is_paused();
+            snap.controller.set_paused(next);
+            TRAY_STATE.with(|c| {
+                if let Ok(g) = c.try_borrow() {
+                    if let Some(st) = g.as_ref() {
+                        add_or_update_tray_icon(st, true);
+                    }
+                }
+            });
         }
         CMD_TOGGLE_SPEAKER_MUTE => {
-            if let Err(e) = state.controller.toggle_speaker_mute() {
-                show_msg(state.hwnd, "EdgeTap Audio", &e, true);
+            if let Err(e) = snap.controller.toggle_speaker_mute() {
+                show_msg(snap.hwnd, "EdgeTap Audio", &e, true);
             }
         }
         CMD_TOGGLE_MIC_MUTE => {
-            if let Err(e) = state.controller.toggle_mic_mute() {
-                show_msg(state.hwnd, "EdgeTap Microphone", &e, true);
+            if let Err(e) = snap.controller.toggle_mic_mute() {
+                show_msg(snap.hwnd, "EdgeTap Microphone", &e, true);
             }
         }
-        CMD_MODE_PTP_PREFERRED => switch_mode(state, InputMode::PtpPreferred),
-        CMD_MODE_PTP_RAW => switch_mode(state, InputMode::PtpRawInput),
-        CMD_MODE_PTP_PTR => switch_mode(state, InputMode::PtpWmPointer),
-        CMD_MODE_SCREEN_EDGE => switch_mode(state, InputMode::ScreenEdgeFallback),
-        CMD_MODE_DISABLED => switch_mode(state, InputMode::Disabled),
-        CMD_OPEN_SETTINGS => open_or_refresh_settings_window(state),
+        CMD_MODE_PTP_PREFERRED => switch_mode_unlocked(snap, InputMode::PtpPreferred),
+        CMD_MODE_PTP_RAW => switch_mode_unlocked(snap, InputMode::PtpRawInput),
+        CMD_MODE_PTP_PTR => switch_mode_unlocked(snap, InputMode::PtpWmPointer),
+        CMD_MODE_SCREEN_EDGE => switch_mode_unlocked(snap, InputMode::ScreenEdgeFallback),
+        CMD_MODE_DISABLED => switch_mode_unlocked(snap, InputMode::Disabled),
+        CMD_OPEN_SETTINGS => {
+            let show_hwnd = TRAY_STATE.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        return open_or_refresh_settings_window(st);
+                    }
+                }
+                None
+            });
+            if let Some(hwnd) = show_hwnd {
+                let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+                let _ = unsafe { SetForegroundWindow(hwnd) };
+            }
+        }
         CMD_OPEN_CONFIG => {
-            if let Err(e) = open_with_shell(&state.controller.config_path().to_string_lossy()) {
-                show_msg(state.hwnd, "EdgeTap Config", &e, true);
+            if let Err(e) = open_with_shell(&snap.controller.config_path().to_string_lossy()) {
+                show_msg(snap.hwnd, "EdgeTap Config", &e, true);
             }
         }
         CMD_OPEN_FOLDER => {
-            if let Err(e) = open_with_shell(&state.controller.config_dir().to_string_lossy()) {
-                show_msg(state.hwnd, "EdgeTap Config Folder", &e, true);
+            if let Err(e) = open_with_shell(&snap.controller.config_dir().to_string_lossy()) {
+                show_msg(snap.hwnd, "EdgeTap Config Folder", &e, true);
             }
         }
-        CMD_RUN_DIAGNOSTICS => match state.controller.export_diagnostics(false) {
+        CMD_RUN_DIAGNOSTICS => match snap.controller.export_diagnostics(false) {
             Ok(path) => {
                 if let Err(e) = open_with_shell(&path.to_string_lossy()) {
-                    show_msg(state.hwnd, "EdgeTap Diagnostics", &e, true);
+                    show_msg(snap.hwnd, "EdgeTap Diagnostics", &e, true);
                 }
             }
-            Err(e) => show_msg(state.hwnd, "EdgeTap Diagnostics", &e, true),
+            Err(e) => show_msg(snap.hwnd, "EdgeTap Diagnostics", &e, true),
         },
         CMD_TOGGLE_AUTOSTART => {
             let target = !is_autostart_enabled();
             match std::env::current_exe() {
                 Ok(exe) => {
                     if let Err(e) = set_autostart_enabled(target, &exe) {
-                        show_msg(state.hwnd, "EdgeTap Autostart", &e, true);
+                        show_msg(snap.hwnd, "EdgeTap Autostart", &e, true);
                     }
                 }
-                Err(e) => show_msg(state.hwnd, "EdgeTap Autostart", &e.to_string(), true),
+                Err(e) => show_msg(snap.hwnd, "EdgeTap Autostart", &e.to_string(), true),
             }
         }
         CMD_EXIT => {
-            remove_tray_icon(state);
+            TRAY_STATE.with(|c| {
+                if let Ok(g) = c.try_borrow() {
+                    if let Some(st) = g.as_ref() {
+                        remove_tray_icon(st);
+                    }
+                }
+            });
             unsafe { PostQuitMessage(0) };
         }
         _ => {}
     }
 }
 
-fn switch_mode(state: &mut TrayState, mode: InputMode) {
-    if let Err(e) = state.controller.set_input_mode(mode) {
-        show_msg(state.hwnd, "EdgeTap Input Mode", &e, true);
+fn switch_mode_unlocked(snap: &PopupSnapshot, mode: InputMode) {
+    if let Err(e) = snap.controller.set_input_mode(mode) {
+        show_msg(snap.hwnd, "EdgeTap Input Mode", &e, true);
     }
-    add_or_update_tray_icon(state, true);
-    if let Some(sh) = &mut state.settings {
-        populate_settings_controls(sh, &state.controller);
-    }
+    TRAY_STATE.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            if let Some(st) = g.as_mut() {
+                add_or_update_tray_icon(st, true);
+                if let Some(sh) = &mut st.settings {
+                    populate_settings_controls(sh, &st.controller);
+                }
+            }
+        }
+    });
 }
 
 fn set_font(hwnd: HWND, font: HFONT) {
@@ -923,15 +963,6 @@ fn make_ctrl(
     hwnd
 }
 
-fn set_inline_status(sh: &mut SettingsHandles, text: &str, tone: u8) {
-    sh.inline_status_tone = tone;
-    let w = wide(text);
-    unsafe {
-        let _ = SetWindowTextW(sh.inline_status, PCWSTR(w.as_ptr()));
-        let _ = InvalidateRect(Some(sh.inline_status), None, true);
-    }
-}
-
 fn calc_window_size_for_client(
     client_w_96: i32,
     client_h_96: i32,
@@ -954,18 +985,13 @@ fn calc_window_size_for_client(
     }
 }
 
-fn open_or_refresh_settings_window(state: &mut TrayState) {
+fn open_or_refresh_settings_window(state: &mut TrayState) -> Option<HWND> {
     if let Some(sh) = &mut state.settings {
         populate_settings_controls(sh, &state.controller);
-        let _ = unsafe { ShowWindow(sh.hwnd, SW_SHOW) };
-        let _ = unsafe { SetForegroundWindow(sh.hwnd) };
-        return;
+        return Some(sh.hwnd);
     }
 
-    let hinst = match unsafe { GetModuleHandleW(None) } {
-        Ok(h) => h,
-        Err(_) => return,
-    };
+    let hinst = unsafe { GetModuleHandleW(None) }.ok()?;
     let cname = PCWSTR(settings_class_name().as_ptr());
     let wc = WNDCLASSW {
         lpfnWndProc: Some(settings_wnd_proc),
@@ -985,7 +1011,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
     let init_y = ((scr_h - win_h) / 2).max(16);
 
     let title = wide("EdgeTap Settings");
-    let hwnd = match unsafe {
+    let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             cname,
@@ -1000,10 +1026,8 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
             Some(hinst.into()),
             None,
         )
-    } {
-        Ok(h) => h,
-        Err(_) => return,
-    };
+    }
+    .ok()?;
 
     enable_dark_caption(hwnd);
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(dpi);
@@ -1867,8 +1891,7 @@ fn open_or_refresh_settings_window(state: &mut TrayState) {
     };
     populate_settings_controls(&mut sh, &state.controller);
     state.settings = Some(sh);
-    let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
-    let _ = unsafe { SetForegroundWindow(hwnd) };
+    Some(hwnd)
 }
 
 fn refresh_settings_header(sh: &SettingsHandles, ctrl: &Arc<AppController>) {
@@ -2393,9 +2416,26 @@ fn get_edit(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..got as usize])
 }
 
-fn save_from_settings(state: &mut TrayState) {
+fn set_inline_status_unlocked(text: &str, tone: u8) {
+    let status_hwnd = TRAY_STATE.with(|cell| {
+        let mut g = cell.try_borrow_mut().ok()?;
+        let st = g.as_mut()?;
+        let sh = st.settings.as_mut()?;
+        sh.inline_status_tone = tone;
+        Some(sh.inline_status)
+    });
+    if let Some(h) = status_hwnd {
+        let w = wide(text);
+        unsafe {
+            let _ = SetWindowTextW(h, PCWSTR(w.as_ptr()));
+            let _ = InvalidateRect(Some(h), None, true);
+        }
+    }
+}
+
+fn save_from_settings(state: &mut TrayState) -> Option<(String, u8)> {
     let Some(sh) = &mut state.settings else {
-        return;
+        return None;
     };
     let mut cfg = state.controller.config();
 
@@ -2494,17 +2534,13 @@ fn save_from_settings(state: &mut TrayState) {
             add_or_update_tray_icon(state, true);
             if let Some(sh2) = &mut state.settings {
                 populate_settings_controls(sh2, &state.controller);
-                match hk_res {
-                    Ok(()) => set_inline_status(sh2, "Saved and applied cleanly.", 1),
-                    Err(w) => set_inline_status(sh2, &format!("Saved ({w})"), 2),
-                }
             }
+            Some(match hk_res {
+                Ok(()) => ("Saved and applied cleanly.".to_string(), 1),
+                Err(w) => (format!("Saved ({w})"), 2),
+            })
         }
-        Err(e) => {
-            if let Some(sh2) = &mut state.settings {
-                set_inline_status(sh2, &e, 2);
-            }
-        }
+        Err(e) => Some((e, 2)),
     }
 }
 
@@ -2537,15 +2573,9 @@ unsafe extern "system" fn settings_wnd_proc(
             let hdc = HDC(wparam.0 as *mut c_void);
             let ctrl = HWND(lparam.0 as *mut c_void);
             let brush = TRAY_STATE.with(|cell| {
-                let Ok(guard) = cell.try_borrow() else {
-                    return HBRUSH::default();
-                };
-                let Some(state) = guard.as_ref() else {
-                    return HBRUSH::default();
-                };
-                let Some(sh) = &state.settings else {
-                    return HBRUSH::default();
-                };
+                let guard = cell.try_borrow().ok()?;
+                let state = guard.as_ref()?;
+                let sh = state.settings.as_ref()?;
                 let mut rc = RECT::default();
                 let _ = unsafe {
                     windows::Win32::UI::WindowsAndMessaging::GetWindowRect(ctrl, &mut rc)
@@ -2570,7 +2600,7 @@ unsafe extern "system" fn settings_wnd_proc(
                             },
                         );
                     }
-                    sh.br_header
+                    Some(sh.br_header)
                 } else if pt.y >= footer_y {
                     unsafe {
                         SetBkColor(hdc, COL_FOOTER_BG);
@@ -2587,159 +2617,181 @@ unsafe extern "system" fn settings_wnd_proc(
                             },
                         );
                     }
-                    sh.br_footer
+                    Some(sh.br_footer)
                 } else {
                     unsafe {
                         SetBkColor(hdc, COL_BODY_BG);
                         SetTextColor(hdc, COL_TEXT_DARK);
                     }
-                    let _ = COL_TEXT_MUTED;
-                    sh.br_body
+                    Some(sh.br_body)
                 }
             });
-            LRESULT(brush.0 as isize)
+            match brush {
+                Some(br) => LRESULT(br.0 as isize),
+                None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
         }
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             let code = (wparam.0 >> 16) & 0xFFFF;
-            TRAY_STATE.with(|cell| {
-                if let Ok(mut guard) = cell.try_borrow_mut() {
-                    if let Some(state) = guard.as_mut() {
-                        if (code == EN_CHANGE
-                            && matches!(
-                                id,
-                                ID_ED_LEFT | ID_ED_TOP | ID_ED_RIGHT | ID_ED_BOTTOM | ID_ED_CORNER
-                            ))
-                            || (code == CBN_SELCHANGE
-                                && matches!(id, ID_CMB_LEFT_ACT | ID_CMB_TOP_ACT))
-                        {
-                            if let Some(sh) = &mut state.settings {
-                                refresh_zone_preview(sh);
-                            }
-                            return;
+            enum PostCmd {
+                None,
+                Status(String, u8),
+                TestVol(Arc<AppController>),
+                TestBri(Arc<AppController>),
+                Diag(Arc<AppController>),
+                OpenToml(String),
+                Close(Box<SettingsHandles>),
+            }
+            let post = TRAY_STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return PostCmd::None;
+                };
+                let Some(state) = guard.as_mut() else {
+                    return PostCmd::None;
+                };
+                if (code == EN_CHANGE
+                    && matches!(
+                        id,
+                        ID_ED_LEFT | ID_ED_TOP | ID_ED_RIGHT | ID_ED_BOTTOM | ID_ED_CORNER
+                    ))
+                    || (code == CBN_SELCHANGE && matches!(id, ID_CMB_LEFT_ACT | ID_CMB_TOP_ACT))
+                {
+                    if let Some(sh) = &mut state.settings {
+                        refresh_zone_preview(sh);
+                    }
+                    return PostCmd::None;
+                }
+                match id {
+                    ID_CHK_VOL | ID_CHK_BRI => {
+                        if let Some(sh) = &mut state.settings {
+                            refresh_zone_preview(sh);
                         }
-                        match id {
-                            ID_CHK_VOL | ID_CHK_BRI => {
-                                if let Some(sh) = &mut state.settings {
-                                    refresh_zone_preview(sh);
-                                }
+                        PostCmd::None
+                    }
+                    ID_CHK_PAUSE => {
+                        if let Some(sh) = &state.settings {
+                            let p = unsafe { SendMessageW(sh.chk_pause, BM_GETCHECK, None, None) }.0
+                                as usize
+                                == BST_CHECKED;
+                            state.controller.set_paused(p);
+                            add_or_update_tray_icon(state, true);
+                            refresh_settings_header(sh, &state.controller);
+                        }
+                        PostCmd::None
+                    }
+                    ID_CHK_AUTOSTART => {
+                        if let Some(sh) = &state.settings {
+                            let want = unsafe {
+                                SendMessageW(sh.chk_autostart, BM_GETCHECK, None, None)
                             }
-                            ID_CHK_PAUSE => {
-                                if let Some(sh) = &state.settings {
-                                    let p = unsafe {
-                                        SendMessageW(sh.chk_pause, BM_GETCHECK, None, None)
+                            .0 as usize
+                                == BST_CHECKED;
+                            match std::env::current_exe().and_then(|exe| {
+                                set_autostart_enabled(want, &exe).map_err(std::io::Error::other)
+                            }) {
+                                Ok(()) => PostCmd::Status(
+                                    if want {
+                                        "Autostart enabled."
+                                    } else {
+                                        "Autostart disabled."
                                     }
-                                    .0 as usize
-                                        == BST_CHECKED;
-                                    state.controller.set_paused(p);
-                                    add_or_update_tray_icon(state, true);
-                                    refresh_settings_header(sh, &state.controller);
-                                }
+                                    .to_string(),
+                                    1,
+                                ),
+                                Err(e) => PostCmd::Status(e.to_string(), 2),
                             }
-                            ID_CHK_AUTOSTART => {
-                                if let Some(sh) = &mut state.settings {
-                                    let want = unsafe {
-                                        SendMessageW(sh.chk_autostart, BM_GETCHECK, None, None)
-                                    }
-                                    .0 as usize
-                                        == BST_CHECKED;
-                                    match std::env::current_exe().and_then(|exe| {
-                                        set_autostart_enabled(want, &exe)
-                                            .map_err(std::io::Error::other)
-                                    }) {
-                                        Ok(()) => set_inline_status(
-                                            sh,
-                                            if want {
-                                                "Autostart enabled."
-                                            } else {
-                                                "Autostart disabled."
-                                            },
-                                            1,
-                                        ),
-                                        Err(e) => set_inline_status(sh, &e.to_string(), 2),
-                                    }
-                                }
-                            }
-                            ID_BTN_SAVE => save_from_settings(state),
-                            ID_BTN_RESET => {
-                                let def = EdgeTapConfig::default();
-                                if let Err(e) = state.controller.save_and_reload_config(def) {
-                                    if let Some(sh) = &mut state.settings {
-                                        set_inline_status(sh, &e, 2);
-                                    }
-                                } else {
-                                    let _ = sync_pause_hotkey(
-                                        state.hwnd,
-                                        state.controller.config().app.pause_hotkey,
-                                    );
-                                    add_or_update_tray_icon(state, true);
-                                    if let Some(sh) = &mut state.settings {
-                                        populate_settings_controls(sh, &state.controller);
-                                        set_inline_status(sh, "Reset to defaults.", 1);
-                                    }
-                                }
-                            }
-                            ID_BTN_TEST_VOL => {
-                                let r = state.controller.test_volume_pulse();
-                                if let Some(sh) = &mut state.settings {
-                                    refresh_settings_header(sh, &state.controller);
-                                    match r {
-                                        Ok(m) => set_inline_status(sh, &m, 1),
-                                        Err(e) => set_inline_status(sh, &e, 2),
-                                    }
-                                }
-                            }
-                            ID_BTN_TEST_BRI => {
-                                let r = state.controller.test_brightness_pulse();
-                                if let Some(sh) = &mut state.settings {
-                                    refresh_settings_header(sh, &state.controller);
-                                    match r {
-                                        Ok(m) => set_inline_status(sh, &m, 1),
-                                        Err(e) => set_inline_status(sh, &e, 2),
-                                    }
-                                }
-                            }
-                            ID_BTN_DIAG => match state.controller.export_diagnostics(false) {
-                                Ok(path) => {
-                                    let open_res = open_with_shell(&path.to_string_lossy());
-                                    if let Some(sh) = &mut state.settings {
-                                        match open_res {
-                                            Ok(()) => set_inline_status(
-                                                sh,
-                                                "Diagnostics report opened.",
-                                                1,
-                                            ),
-                                            Err(e) => set_inline_status(sh, &e, 2),
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    if let Some(sh) = &mut state.settings {
-                                        set_inline_status(sh, &e, 2);
-                                    }
-                                }
-                            },
-                            ID_BTN_OPEN_TOML => {
-                                if let Err(e) = open_with_shell(
-                                    &state.controller.config_path().to_string_lossy(),
-                                ) {
-                                    if let Some(sh) = &mut state.settings {
-                                        set_inline_status(sh, &e, 2);
-                                    }
-                                }
-                            }
-                            ID_BTN_CLOSE => {
-                                if let Some(sh) = state.settings.take() {
-                                    sh.dispose_gdi();
-                                }
-                                let _ = unsafe { DestroyWindow(hwnd) };
-                                trim_working_set();
-                            }
-                            _ => {}
+                        } else {
+                            PostCmd::None
                         }
                     }
+                    ID_BTN_SAVE => match save_from_settings(state) {
+                        Some((txt, tone)) => PostCmd::Status(txt, tone),
+                        None => PostCmd::None,
+                    },
+                    ID_BTN_RESET => {
+                        let def = EdgeTapConfig::default();
+                        if let Err(e) = state.controller.save_and_reload_config(def) {
+                            PostCmd::Status(e, 2)
+                        } else {
+                            let _ = sync_pause_hotkey(
+                                state.hwnd,
+                                state.controller.config().app.pause_hotkey,
+                            );
+                            add_or_update_tray_icon(state, true);
+                            if let Some(sh) = &mut state.settings {
+                                populate_settings_controls(sh, &state.controller);
+                            }
+                            PostCmd::Status("Reset to defaults.".to_string(), 1)
+                        }
+                    }
+                    // Run blocking COM/WMI pulses, shell launches, and DestroyWindow OUTSIDE TRAY_STATE borrow!
+                    ID_BTN_TEST_VOL => PostCmd::TestVol(Arc::clone(&state.controller)),
+                    ID_BTN_TEST_BRI => PostCmd::TestBri(Arc::clone(&state.controller)),
+                    ID_BTN_DIAG => PostCmd::Diag(Arc::clone(&state.controller)),
+                    ID_BTN_OPEN_TOML => {
+                        PostCmd::OpenToml(state.controller.config_path().to_string_lossy().into())
+                    }
+                    ID_BTN_CLOSE => match state.settings.take() {
+                        Some(sh) => PostCmd::Close(Box::new(sh)),
+                        None => PostCmd::None,
+                    },
+                    _ => PostCmd::None,
                 }
             });
+            match post {
+                PostCmd::None => {}
+                PostCmd::Status(txt, tone) => set_inline_status_unlocked(&txt, tone),
+                PostCmd::TestVol(ctrl) => {
+                    let r = ctrl.test_volume_pulse();
+                    TRAY_STATE.with(|cell| {
+                        if let Ok(g) = cell.try_borrow() {
+                            if let Some(st) = g.as_ref() {
+                                if let Some(sh) = &st.settings {
+                                    refresh_settings_header(sh, &ctrl);
+                                }
+                            }
+                        }
+                    });
+                    match r {
+                        Ok(m) => set_inline_status_unlocked(&m, 1),
+                        Err(e) => set_inline_status_unlocked(&e, 2),
+                    }
+                }
+                PostCmd::TestBri(ctrl) => {
+                    let r = ctrl.test_brightness_pulse();
+                    TRAY_STATE.with(|cell| {
+                        if let Ok(g) = cell.try_borrow() {
+                            if let Some(st) = g.as_ref() {
+                                if let Some(sh) = &st.settings {
+                                    refresh_settings_header(sh, &ctrl);
+                                }
+                            }
+                        }
+                    });
+                    match r {
+                        Ok(m) => set_inline_status_unlocked(&m, 1),
+                        Err(e) => set_inline_status_unlocked(&e, 2),
+                    }
+                }
+                PostCmd::Diag(ctrl) => match ctrl.export_diagnostics(false) {
+                    Ok(path) => match open_with_shell(&path.to_string_lossy()) {
+                        Ok(()) => set_inline_status_unlocked("Diagnostics report opened.", 1),
+                        Err(e) => set_inline_status_unlocked(&e, 2),
+                    },
+                    Err(e) => set_inline_status_unlocked(&e, 2),
+                },
+                PostCmd::OpenToml(p) => {
+                    if let Err(e) = open_with_shell(&p) {
+                        set_inline_status_unlocked(&e, 2);
+                    }
+                }
+                PostCmd::Close(sh) => {
+                    sh.dispose_gdi();
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    trim_working_set();
+                }
+            }
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -2788,6 +2840,36 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_TRAY_CALLBACK {
+        let ev = lparam.0 as u32;
+        let snap = TRAY_STATE.with(|cell| {
+            let g = cell.try_borrow().ok()?;
+            let st = g.as_ref()?;
+            Some(PopupSnapshot {
+                hwnd: st.hwnd,
+                controller: Arc::clone(&st.controller),
+            })
+        });
+        if let Some(snap) = snap {
+            if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
+                let cmd = show_context_menu(&snap);
+                if cmd != 0 {
+                    dispatch_tray_command_unlocked(&snap, cmd);
+                }
+            } else if ev == WM_LBUTTONDBLCLK {
+                let show_hwnd = TRAY_STATE.with(|c| {
+                    let mut g = c.try_borrow_mut().ok()?;
+                    open_or_refresh_settings_window(g.as_mut()?)
+                });
+                if let Some(h) = show_hwnd {
+                    let _ = unsafe { ShowWindow(h, SW_SHOW) };
+                    let _ = unsafe { SetForegroundWindow(h) };
+                }
+            }
+        }
+        return LRESULT(0);
+    }
+
     let handled = TRAY_STATE.with(|cell| {
         let Ok(mut guard) = cell.try_borrow_mut() else {
             return false;
@@ -2834,15 +2916,6 @@ unsafe extern "system" fn tray_wnd_proc(
                     .and_then(|m| m.lock().ok().and_then(|mut g| g.take()))
                 {
                     osd::show_osd(&ev.label, ev.percent, ev.accent_rgb);
-                }
-                true
-            }
-            WM_TRAY_CALLBACK => {
-                let ev = lparam.0 as u32;
-                if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
-                    show_context_menu(state);
-                } else if ev == WM_LBUTTONDBLCLK {
-                    open_or_refresh_settings_window(state);
                 }
                 true
             }

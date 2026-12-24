@@ -226,11 +226,14 @@ fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT)
 
 pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
     let accent = COLORREF(accent_rgb);
-    OSD_STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
+    let target = OSD_STATE.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return None;
+        };
         if guard.is_none() {
+            drop(guard);
             let Ok(hinst) = (unsafe { GetModuleHandleW(None) }) else {
-                return;
+                return None;
             };
             let cname = PCWSTR(osd_class_name().as_ptr());
             let wc = WNDCLASSW {
@@ -269,7 +272,7 @@ pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
                     None,
                 )
             }) else {
-                return;
+                return None;
             };
             let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 238, LWA_ALPHA) };
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(dpi);
@@ -282,7 +285,12 @@ pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
                 unsafe { SetWindowRgn(hwnd, Some(rgn), true) };
             }
             let font = make_osd_font(dpi);
-            *guard = Some(OsdState {
+            let Ok(mut g2) = cell.try_borrow_mut() else {
+                let _ = unsafe { DestroyWindow(hwnd) };
+                let _ = unsafe { DeleteObject(HGDIOBJ(font.0)) };
+                return None;
+            };
+            *g2 = Some(OsdState {
                 hwnd,
                 dpi,
                 font,
@@ -292,44 +300,46 @@ pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
                     accent,
                 },
             });
+            return Some((hwnd, dpi));
         }
 
-        if let Some(st) = guard.as_mut() {
-            st.msg = OsdMessage {
-                label: label.to_string(),
-                percent,
-                accent,
-            };
-            let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-            let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-            let w = scale_dpi(236, st.dpi);
-            let h = scale_dpi(54, st.dpi);
-            let _ = unsafe {
-                SetWindowPos(
-                    st.hwnd,
-                    Some(HWND_TOPMOST),
-                    (scr_w - w) / 2,
-                    scr_h - h - scale_dpi(84, st.dpi),
-                    w,
-                    h,
-                    SWP_NOACTIVATE,
-                )
-            };
-            let _ = unsafe {
-                windows::Win32::UI::WindowsAndMessaging::ShowWindow(st.hwnd, SW_SHOWNOACTIVATE)
-            };
-            let _ = unsafe { InvalidateRect(Some(st.hwnd), None, true) };
-            let _ = unsafe { SetTimer(Some(st.hwnd), OSD_TIMER_ID, OSD_HIDE_MS, None) };
-        }
+        let st = guard.as_mut()?;
+        st.msg = OsdMessage {
+            label: label.to_string(),
+            percent,
+            accent,
+        };
+        Some((st.hwnd, st.dpi))
     });
+
+    if let Some((hwnd, dpi)) = target {
+        let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let w = scale_dpi(236, dpi);
+        let h = scale_dpi(54, dpi);
+        let _ = unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                (scr_w - w) / 2,
+                scr_h - h - scale_dpi(84, dpi),
+                w,
+                h,
+                SWP_NOACTIVATE,
+            )
+        };
+        let _ =
+            unsafe { windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+        let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+        let _ = unsafe { SetTimer(Some(hwnd), OSD_TIMER_ID, OSD_HIDE_MS, None) };
+    }
 }
 
 pub fn destroy_osd() {
-    OSD_STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().take() {
-            let _ = unsafe { KillTimer(Some(st.hwnd), OSD_TIMER_ID) };
-            let _ = unsafe { DestroyWindow(st.hwnd) };
-            let _ = unsafe { DeleteObject(HGDIOBJ(st.font.0)) };
-        }
-    });
+    let taken = OSD_STATE.with(|cell| cell.try_borrow_mut().ok().and_then(|mut g| g.take()));
+    if let Some(st) = taken {
+        let _ = unsafe { KillTimer(Some(st.hwnd), OSD_TIMER_ID) };
+        let _ = unsafe { DestroyWindow(st.hwnd) };
+        let _ = unsafe { DeleteObject(HGDIOBJ(st.font.0)) };
+    }
 }

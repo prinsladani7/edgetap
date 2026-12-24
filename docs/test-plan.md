@@ -26,12 +26,13 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | W-04 | Two app instances started | Live test: instance 2 exited with code `2` while instance 1 stayed alive | **PASS** |
 | W-05 | Exit while input active | Live teardown left `0` processes; `HKCU\...\Run\EdgeTap` untouched | **PASS** |
 | P-01 | Idle CPU / RAM measurement | Live 10s sample (`v0.7.0`, after `PBT_APMPOWERSTATUSCHANGE`): `0.0 ms` CPU, `0.35 MB` WS (trimmed), `1.83 MB` private bytes | **PASS (10s sample; 10-min run NOT VERIFIED)** |
-| P-02 | High-rate pointer / event flood | `edgetap.exe --benchmark` (`v0.7.0`): `100,000` events in `2.88 ms` (`28.8 ns/ev`, `1,206` throttled emits) | **PASS** |
+| P-02 | High-rate pointer / event flood | `edgetap.exe --benchmark` (`v0.7.1`): `100,000` events in `8.13 ms` (`81.3 ns/ev`, `1,206` throttled emits) | **PASS** |
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.7.0`):
+Additional automated checks run (`v0.7.1`):
 - `cargo fmt --check`: **PASS**
 - `cargo clippy --all-targets --all-features -- -D warnings`: **PASS**
-- `cargo test`: **PASS** (`29 passed, 0 failed`)
+- `cargo test`: **PASS** (`30 passed, 0 failed` — incl. 5-slot parallel-mode Synaptics `VID=06CB PID=CE65` decoder & dropped-contact cancellation)
 - `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- Interactive `EdgeTap-Setup.exe` GUI (invalid-path inline error + portable Extract completion dialog + Standard Install completion dialog) and Settings GUI (`Save && Apply`, `Test Volume`, `Reset`, `Close`): **PASS** (`0` Event Log crashes)

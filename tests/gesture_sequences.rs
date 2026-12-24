@@ -540,3 +540,235 @@ fn hid_english_inch_and_invalid_units_decode_safely() {
     assert_eq!(hid_physical_span_mm(0, 100, 0x00, 0), None);
     assert_eq!(normalize_logical(50, 50, 50), None);
 }
+
+#[cfg(windows)]
+#[test]
+fn parallel_mode_5_slot_ptp_ignores_zero_padded_trailing_slots() {
+    use edgetap::input::ptp_raw_input::{PtpActiveContact, PtpSlotObservation, decode_ptp_frame};
+    use std::collections::HashMap;
+
+    // Matches live Dell Latitude 5420 Synaptics VID=06CB PID=CE65 (5 slots, RID=3).
+    let mut active: HashMap<u32, PtpActiveContact> = HashMap::new();
+    let mut expected = 0u8;
+    let mut seen = 0u8;
+    let mut seen_ids = Vec::new();
+    let mut out = Vec::new();
+
+    let pad = PtpSlotObservation {
+        contact_id: 0,
+        x: 0.0,
+        y: 0.0,
+        tip_down: false,
+        confidence: false,
+    };
+
+    // Frame 1: 1 finger down (id=0) in slot 0, slots 1..4 are zero-padded garbage (id=0, tip=0).
+    let f1 = [
+        PtpSlotObservation {
+            contact_id: 0,
+            x: 0.95,
+            y: 0.70,
+            tip_down: true,
+            confidence: true,
+        },
+        pad,
+        pad,
+        pad,
+        pad,
+    ];
+    decode_ptp_frame(
+        1,
+        &f1,
+        false,
+        Some("synaptics"),
+        None,
+        10,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert_eq!(out.len(), 1);
+    assert!(matches!(
+        &out[0],
+        InputEvent::Contact(c) if c.contact_id == 0 && c.phase == ContactPhase::Down
+    ));
+    assert_eq!(active.len(), 1);
+
+    // Frame 2: same finger slides up along right edge -> must be Move, NOT Down+Up!
+    out.clear();
+    let f2 = [
+        PtpSlotObservation {
+            contact_id: 0,
+            x: 0.95,
+            y: 0.45,
+            tip_down: true,
+            confidence: true,
+        },
+        pad,
+        pad,
+        pad,
+        pad,
+    ];
+    decode_ptp_frame(
+        1,
+        &f2,
+        false,
+        Some("synaptics"),
+        None,
+        25,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert_eq!(out.len(), 1);
+    assert!(matches!(
+        &out[0],
+        InputEvent::Contact(c) if c.contact_id == 0 && c.phase == ContactPhase::Move && (c.y - 0.45).abs() < 1e-4
+    ));
+
+    // Frame 3: clean lift (ContactCount=1, slot 0 has tip_down=false) -> emits Up(0) once.
+    out.clear();
+    let f3 = [
+        PtpSlotObservation {
+            contact_id: 0,
+            x: 0.95,
+            y: 0.45,
+            tip_down: false,
+            confidence: true,
+        },
+        pad,
+        pad,
+        pad,
+        pad,
+    ];
+    decode_ptp_frame(
+        1,
+        &f3,
+        false,
+        Some("synaptics"),
+        None,
+        40,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert_eq!(out.len(), 1);
+    assert!(matches!(
+        &out[0],
+        InputEvent::Contact(c) if c.contact_id == 0 && c.phase == ContactPhase::Up
+    ));
+    assert!(active.is_empty());
+
+    // Frame 4: finger down followed by 0-count idle report (dropped tip-off) -> emits Cancel.
+    out.clear();
+    decode_ptp_frame(
+        1,
+        &f1,
+        false,
+        Some("synaptics"),
+        None,
+        100,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert_eq!(active.len(), 1);
+    out.clear();
+    let idle = [pad, pad, pad, pad, pad];
+    decode_ptp_frame(
+        0,
+        &idle,
+        false,
+        Some("synaptics"),
+        None,
+        120,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert!(matches!(
+        out.as_slice(),
+        [InputEvent::Contact(c)] if c.contact_id == 0 && c.phase == ContactPhase::Cancel
+    ));
+    assert!(active.is_empty());
+
+    // Frame 5: 2-finger frame -> emits FrameSync(2) + Down(0) + Down(1), ignores padding slots 2..4.
+    out.clear();
+    let two = [
+        PtpSlotObservation {
+            contact_id: 0,
+            x: 0.2,
+            y: 0.5,
+            tip_down: true,
+            confidence: true,
+        },
+        PtpSlotObservation {
+            contact_id: 1,
+            x: 0.6,
+            y: 0.5,
+            tip_down: true,
+            confidence: true,
+        },
+        pad,
+        pad,
+        pad,
+    ];
+    decode_ptp_frame(
+        2,
+        &two,
+        false,
+        Some("synaptics"),
+        None,
+        200,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert_eq!(out.len(), 3);
+    assert!(matches!(
+        out[0],
+        InputEvent::FrameSync {
+            contact_count: 2,
+            ..
+        }
+    ));
+    assert!(active.len() == 2);
+
+    // Frame 6: firmware transitions straight to 1 finger without Up(1) -> emits Move(0) + Cancel(1).
+    out.clear();
+    decode_ptp_frame(
+        1,
+        &f2,
+        false,
+        Some("synaptics"),
+        None,
+        220,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert_eq!(out.len(), 2);
+    assert!(matches!(
+        &out[0],
+        InputEvent::Contact(c) if c.contact_id == 0 && c.phase == ContactPhase::Move
+    ));
+    assert!(matches!(
+        &out[1],
+        InputEvent::Contact(c) if c.contact_id == 1 && c.phase == ContactPhase::Cancel
+    ));
+    assert_eq!(active.len(), 1);
+}

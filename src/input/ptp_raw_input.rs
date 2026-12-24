@@ -50,8 +50,35 @@ struct ValueRange {
     logical_max: i32,
     physical_min: i32,
     physical_max: i32,
+    bit_size: u16,
     units: u32,
     units_exp: u32,
+}
+
+/// Sign-extend raw HID bitfields when the descriptor specifies negative `LogicalMin`.
+fn hid_raw_to_i32(raw: u32, bit_size: u16, logical_min: i32) -> i32 {
+    if logical_min < 0 && bit_size > 0 && bit_size < 32 {
+        let sign_bit = 1u32 << (bit_size - 1);
+        let mask = (1u32 << bit_size) - 1;
+        let masked = raw & mask;
+        if masked & sign_bit != 0 {
+            (masked | !mask) as i32
+        } else {
+            masked as i32
+        }
+    } else {
+        raw as i32
+    }
+}
+
+/// Pure single-slot observation extracted from a HID Precision Touchpad report.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PtpSlotObservation {
+    pub contact_id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub tip_down: bool,
+    pub confidence: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -66,10 +93,213 @@ struct FingerSlotSchema {
 }
 
 #[derive(Debug, Clone)]
-struct ActiveContact {
-    contact_id: u32,
-    x: f32,
-    y: f32,
+pub struct PtpActiveContact {
+    pub contact_id: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Pure parallel/hybrid-mode Precision Touchpad frame decoder.
+/// Prevents zero-padded trailing slots (`ContactID=0, TipSwitch=0`) from killing active contacts,
+/// guards against duplicate contact IDs in the same packet, and emits `Cancel` for dropped contacts.
+#[allow(clippy::too_many_arguments)]
+pub fn decode_ptp_frame(
+    frame_count: u8,
+    slots: &[PtpSlotObservation],
+    button_pressed: bool,
+    device_id: Option<&str>,
+    physical_rect: Option<PhysicalRect>,
+    now_ms: u64,
+    active_contacts: &mut HashMap<u32, PtpActiveContact>,
+    expected_frame_contacts: &mut u8,
+    seen_frame_contacts: &mut u8,
+    frame_seen_ids: &mut Vec<u32>,
+    out: &mut Vec<InputEvent>,
+) {
+    if frame_count > 0 {
+        *expected_frame_contacts = frame_count;
+        *seen_frame_contacts = 0;
+        frame_seen_ids.clear();
+    } else if *expected_frame_contacts == 0 && !slots.iter().any(|s| s.tip_down) {
+        // Idle 0-count packet with no continuation frame: firmware dropped tip-off packet(s).
+        // Emit Cancel instead of matching zero-padded slot 0 (id=0, tip=0) as a valid Up tap.
+        if !active_contacts.is_empty() {
+            let stale: Vec<PtpActiveContact> = active_contacts.drain().map(|(_, c)| c).collect();
+            for prev in stale {
+                out.push(InputEvent::Contact(ContactSample {
+                    source: InputSource::RawInputPtp,
+                    device_id: device_id.map(str::to_string),
+                    contact_id: prev.contact_id,
+                    x: prev.x,
+                    y: prev.y,
+                    coordinate_space: CoordinateSpace::TouchpadNormalized,
+                    device_rect: physical_rect,
+                    contact_count: 1,
+                    confidence: true,
+                    button_pressed,
+                    phase: ContactPhase::Cancel,
+                    timestamp_ms: now_ms,
+                }));
+            }
+            frame_seen_ids.clear();
+        }
+        return;
+    }
+
+    // Per Microsoft PTP spec, when ContactCount is reported, only the first `remaining` slots
+    // in a report contain valid contacts; trailing slots are zero-padded garbage (often id=0, tip=0!).
+    let slot_limit = if *expected_frame_contacts > 0 {
+        (*expected_frame_contacts - *seen_frame_contacts) as usize
+    } else {
+        slots.len()
+    }
+    .min(slots.len());
+
+    let report_contact_count = if *expected_frame_contacts > 0 {
+        *expected_frame_contacts
+    } else {
+        active_contacts.len().min(u8::MAX as usize) as u8
+    };
+
+    let mut down_ids_this_packet: Vec<u32> = Vec::with_capacity(slot_limit);
+    let mut frame_down_or_move = Vec::new();
+    let mut frame_up_events = Vec::new();
+
+    for obs in slots.iter().take(slot_limit) {
+        if obs.tip_down {
+            down_ids_this_packet.push(obs.contact_id);
+        }
+    }
+
+    for obs in slots.iter().take(slot_limit) {
+        if obs.tip_down {
+            let phase = if active_contacts.contains_key(&obs.contact_id) {
+                ContactPhase::Move
+            } else {
+                ContactPhase::Down
+            };
+            active_contacts.insert(
+                obs.contact_id,
+                PtpActiveContact {
+                    contact_id: obs.contact_id,
+                    x: obs.x,
+                    y: obs.y,
+                },
+            );
+            *seen_frame_contacts = seen_frame_contacts.saturating_add(1);
+            if !frame_seen_ids.contains(&obs.contact_id) {
+                frame_seen_ids.push(obs.contact_id);
+            }
+            frame_down_or_move.push(ContactSample {
+                source: InputSource::RawInputPtp,
+                device_id: device_id.map(str::to_string),
+                contact_id: obs.contact_id,
+                x: obs.x,
+                y: obs.y,
+                coordinate_space: CoordinateSpace::TouchpadNormalized,
+                device_rect: physical_rect,
+                contact_count: report_contact_count.max(1),
+                confidence: obs.confidence,
+                button_pressed,
+                phase,
+                timestamp_ms: now_ms,
+            });
+        } else {
+            // Never let a padding/duplicate tip-off slot cancel a contact reported down in this packet.
+            if down_ids_this_packet.contains(&obs.contact_id) {
+                continue;
+            }
+            if let Some(prev) = active_contacts.remove(&obs.contact_id) {
+                *seen_frame_contacts = seen_frame_contacts.saturating_add(1);
+                if !frame_seen_ids.contains(&obs.contact_id) {
+                    frame_seen_ids.push(obs.contact_id);
+                }
+                frame_up_events.push(ContactSample {
+                    source: InputSource::RawInputPtp,
+                    device_id: device_id.map(str::to_string),
+                    contact_id: prev.contact_id,
+                    x: prev.x,
+                    y: prev.y,
+                    coordinate_space: CoordinateSpace::TouchpadNormalized,
+                    device_rect: physical_rect,
+                    contact_count: report_contact_count.max(1),
+                    confidence: obs.confidence,
+                    button_pressed,
+                    phase: ContactPhase::Up,
+                    timestamp_ms: now_ms,
+                });
+            }
+        }
+    }
+
+    if report_contact_count > 1 {
+        out.push(InputEvent::FrameSync {
+            source: InputSource::RawInputPtp,
+            contact_count: report_contact_count,
+            timestamp_ms: now_ms,
+        });
+    }
+
+    let had_down_or_move = !frame_down_or_move.is_empty();
+    for s in frame_down_or_move {
+        out.push(InputEvent::Contact(s));
+    }
+    for s in frame_up_events {
+        out.push(InputEvent::Contact(s));
+    }
+
+    if *expected_frame_contacts > 0 && *seen_frame_contacts >= *expected_frame_contacts {
+        // Cancel any previously tracked contact missing from a completed multi-slot frame.
+        let stale: Vec<PtpActiveContact> = active_contacts
+            .iter()
+            .filter(|(id, _)| !frame_seen_ids.contains(id))
+            .map(|(_, c)| c.clone())
+            .collect();
+        for prev in stale {
+            active_contacts.remove(&prev.contact_id);
+            out.push(InputEvent::Contact(ContactSample {
+                source: InputSource::RawInputPtp,
+                device_id: device_id.map(str::to_string),
+                contact_id: prev.contact_id,
+                x: prev.x,
+                y: prev.y,
+                coordinate_space: CoordinateSpace::TouchpadNormalized,
+                device_rect: physical_rect,
+                contact_count: report_contact_count.max(1),
+                confidence: true,
+                button_pressed,
+                phase: ContactPhase::Cancel,
+                timestamp_ms: now_ms,
+            }));
+        }
+        *expected_frame_contacts = 0;
+        *seen_frame_contacts = 0;
+        frame_seen_ids.clear();
+    } else if frame_count == 0
+        && *expected_frame_contacts == 0
+        && !had_down_or_move
+        && !active_contacts.is_empty()
+    {
+        // Emit Cancel so GestureEngine never stays latched if firmware omitted a tip-off packet.
+        let stale: Vec<PtpActiveContact> = active_contacts.drain().map(|(_, c)| c).collect();
+        for prev in stale {
+            out.push(InputEvent::Contact(ContactSample {
+                source: InputSource::RawInputPtp,
+                device_id: device_id.map(str::to_string),
+                contact_id: prev.contact_id,
+                x: prev.x,
+                y: prev.y,
+                coordinate_space: CoordinateSpace::TouchpadNormalized,
+                device_rect: physical_rect,
+                contact_count: 1,
+                confidence: true,
+                button_pressed,
+                phase: ContactPhase::Cancel,
+                timestamp_ms: now_ms,
+            }));
+        }
+        frame_seen_ids.clear();
+    }
 }
 
 struct ParsedPtpDevice {
@@ -79,9 +309,11 @@ struct ParsedPtpDevice {
     slots: Vec<FingerSlotSchema>,
     contact_count_link: Option<u16>,
     has_button_1: bool,
-    active_contacts: HashMap<u32, ActiveContact>,
+    active_contacts: HashMap<u32, PtpActiveContact>,
     expected_frame_contacts: u8,
     seen_frame_contacts: u8,
+    frame_seen_ids: Vec<u32>,
+    obs_scratch: Vec<PtpSlotObservation>,
 }
 
 impl ParsedPtpDevice {
@@ -151,6 +383,7 @@ impl ParsedPtpDevice {
                 logical_max: vc.LogicalMax,
                 physical_min: vc.PhysicalMin,
                 physical_max: vc.PhysicalMax,
+                bit_size: vc.BitSize,
                 units: vc.Units,
                 units_exp: vc.UnitsExp,
             };
@@ -289,6 +522,8 @@ impl ParsedPtpDevice {
             active_contacts: HashMap::new(),
             expected_frame_contacts: 0,
             seen_frame_contacts: 0,
+            frame_seen_ids: Vec::with_capacity(8),
+            obs_scratch: Vec::with_capacity(8),
         })
     }
 
@@ -322,11 +557,6 @@ impl ParsedPtpDevice {
                 frame_count = val.min(u8::MAX as u32) as u8;
             }
         }
-        if frame_count > 0 {
-            self.expected_frame_contacts = frame_count;
-            self.seen_frame_contacts = 0;
-        }
-
         // Physical clickpad Button 1 press state.
         let mut button_pressed = false;
         if self.has_button_1 {
@@ -348,15 +578,7 @@ impl ParsedPtpDevice {
             }
         }
 
-        let report_contact_count = if self.expected_frame_contacts > 0 {
-            self.expected_frame_contacts
-        } else {
-            self.active_contacts.len().min(u8::MAX as usize) as u8
-        };
-
-        let mut frame_up_events = Vec::new();
-        let mut frame_down_or_move = Vec::new();
-
+        self.obs_scratch.clear();
         for (slot_idx, slot) in self.slots.iter().enumerate() {
             if slot.report_id != 0 && report[0] != slot.report_id {
                 continue;
@@ -439,92 +661,39 @@ impl ParsedPtpDevice {
                 true
             };
 
-            let nx = match normalize_logical(raw_x as i32, slot.x.logical_min, slot.x.logical_max) {
+            let sx = hid_raw_to_i32(raw_x, slot.x.bit_size, slot.x.logical_min);
+            let sy = hid_raw_to_i32(raw_y, slot.y.bit_size, slot.y.logical_min);
+            let nx = match normalize_logical(sx, slot.x.logical_min, slot.x.logical_max) {
                 Some(v) => v,
                 None => continue,
             };
-            let ny = match normalize_logical(raw_y as i32, slot.y.logical_min, slot.y.logical_max) {
+            let ny = match normalize_logical(sy, slot.y.logical_min, slot.y.logical_max) {
                 Some(v) => v,
                 None => continue,
             };
 
-            if tip_down {
-                let phase = if self.active_contacts.contains_key(&contact_id) {
-                    ContactPhase::Move
-                } else {
-                    ContactPhase::Down
-                };
-                self.active_contacts.insert(
-                    contact_id,
-                    ActiveContact {
-                        contact_id,
-                        x: nx,
-                        y: ny,
-                    },
-                );
-                self.seen_frame_contacts = self.seen_frame_contacts.saturating_add(1);
-                frame_down_or_move.push(ContactSample {
-                    source: InputSource::RawInputPtp,
-                    device_id: Some(self.meta.device_path.clone()),
-                    contact_id,
-                    x: nx,
-                    y: ny,
-                    coordinate_space: CoordinateSpace::TouchpadNormalized,
-                    device_rect: self.meta.physical_rect,
-                    contact_count: report_contact_count.max(1),
-                    confidence,
-                    button_pressed,
-                    phase,
-                    timestamp_ms: now_ms,
-                });
-            } else if let Some(prev) = self.active_contacts.remove(&contact_id) {
-                self.seen_frame_contacts = self.seen_frame_contacts.saturating_add(1);
-                frame_up_events.push(ContactSample {
-                    source: InputSource::RawInputPtp,
-                    device_id: Some(self.meta.device_path.clone()),
-                    contact_id: prev.contact_id,
-                    x: prev.x,
-                    y: prev.y,
-                    coordinate_space: CoordinateSpace::TouchpadNormalized,
-                    device_rect: self.meta.physical_rect,
-                    contact_count: report_contact_count.max(1),
-                    confidence,
-                    button_pressed,
-                    phase: ContactPhase::Up,
-                    timestamp_ms: now_ms,
-                });
-            }
-        }
-
-        if report_contact_count > 1 {
-            out.push(InputEvent::FrameSync {
-                source: InputSource::RawInputPtp,
-                contact_count: report_contact_count,
-                timestamp_ms: now_ms,
+            self.obs_scratch.push(PtpSlotObservation {
+                contact_id,
+                x: nx,
+                y: ny,
+                tip_down,
+                confidence,
             });
         }
 
-        let had_down_or_move = !frame_down_or_move.is_empty();
-        for s in frame_down_or_move {
-            out.push(InputEvent::Contact(s));
-        }
-        for s in frame_up_events {
-            out.push(InputEvent::Contact(s));
-        }
-
-        if self.expected_frame_contacts > 0
-            && self.seen_frame_contacts >= self.expected_frame_contacts
-        {
-            self.expected_frame_contacts = 0;
-            self.seen_frame_contacts = 0;
-        } else if frame_count == 0
-            && self.expected_frame_contacts == 0
-            && !had_down_or_move
-            && !self.active_contacts.is_empty()
-        {
-            // Clear stale contacts if firmware omitted a tip-off packet at frame end.
-            self.active_contacts.clear();
-        }
+        decode_ptp_frame(
+            frame_count,
+            &self.obs_scratch,
+            button_pressed,
+            Some(&self.meta.device_path),
+            self.meta.physical_rect,
+            now_ms,
+            &mut self.active_contacts,
+            &mut self.expected_frame_contacts,
+            &mut self.seen_frame_contacts,
+            &mut self.frame_seen_ids,
+            out,
+        );
     }
 }
 

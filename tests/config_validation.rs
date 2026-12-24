@@ -112,7 +112,7 @@ preset = "Win+Tab"
 "#;
     let cfg = EdgeTapConfig::from_toml_strict(legacy).expect("legacy config stays valid");
     assert!(cfg.app.show_osd);
-    assert!(cfg.app.pause_in_fullscreen);
+    assert!(!cfg.app.pause_in_fullscreen);
     assert_eq!(cfg.zones.top_edge_ratio, 0.12);
     assert_eq!(cfg.extra_edges.step_ratio, 0.06);
 

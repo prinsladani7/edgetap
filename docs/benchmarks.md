@@ -1,15 +1,15 @@
-# EdgeTap Measured Performance Benchmarks (`v0.7.0`)
+# EdgeTap Measured Performance Benchmarks (`v0.7.1`)
 
 All numbers below were measured directly on **Dell Inc. Latitude 5420**, **Windows 11 Pro Build `26320` (x64)**, release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, **no UPX packing**), non-elevated.
 
-## Release Binary & Installer Sizes (`v0.7.0`)
+## Release Binary & Installer Sizes (`v0.7.1`)
 
 | Artifact | Size (bytes) | Size (KB / MB) | Notes |
 |---|---:|---:|---|
-| `edgetap.exe` | `1,244,672` | `1,215.5 KB` (`1.187 MB`) | 4-edge + rounded OSD + Mic Mute + Lock PC + Pause Hotkey + coalesced sliders (no static `dxva2.dll`) |
-| `ptp_probe.exe` | `329,728` | `322.0 KB` (`0.314 MB`) | Precision Touchpad feasibility probe (`16/32/48` icons + manifest + `VERSIONINFO`) |
-| `Setup.exe` / `Uninstall.exe` | `417,792` | `408.0 KB` (`0.398 MB`) | Clean stub without overlay payload (`16/32/48` icons + manifest + `VERSIONINFO`) |
-| `EdgeTap-Setup.exe` | `~1.94 MB` | Exact bytes in release checksums | Standalone single-file installer (CRC-32 overlay, Standard + Portable modes; only file in `dist\` root) |
+| `edgetap.exe` | `1,252,352` | `1,223.0 KB` (`1.194 MB`) | Parallel-mode 5-slot PTP decoder + lock-free tray UI + extended keys + 4-edge + OSD |
+| `ptp_probe.exe` | `335,360` | `327.5 KB` (`0.320 MB`) | Precision Touchpad feasibility probe (`16/32/48` icons + manifest + `VERSIONINFO`) |
+| `Setup.exe` / `Uninstall.exe` | `416,768` | `407.0 KB` (`0.397 MB`) | Clean stub without overlay payload (zero `RefCell` re-entrancy crashes) |
+| `EdgeTap-Setup.exe` | `2,044,591` | `1.95 MB` | Standalone single-file installer (CRC-32 `0x87ada8e4`; only file in `dist\` root) |
 
 ## Idle Resource Usage: `v0.3.0` → `v0.7.0`
 
@@ -30,12 +30,12 @@ Optimizations applied in `v0.4.0`–`v0.5.0`:
 - Settings window and its GDI brushes/pens/fonts are destroyed (`DestroyWindow`) on close instead of kept hidden in memory.
 - `opt-level = "z"` in `[profile.release]`.
 
-## Warmed Backend Latency (`v0.7.0` live `--benchmark` run)
+## Warmed Backend Latency (`v0.7.1` live `--benchmark` run)
 
-- Core Audio `set_scalar` (`n=10`, includes cold first wake from `0.0`): `p50 = 2.20 ms`, `p95/max = 171.67 ms` (`Speakers (Realtek(R) Audio)`)
-- WMI `get_current` (`n=5`): `p50 = 4.39 ms`, `max = 5.16 ms` (`DISPLAY\LGD06C3\4&1b1a12c8&1&UID8388688_0`)
-- WMI `set_percent` + readback (`n=5`): `p50 = 14.16 ms`, `max = 19.05 ms`
-- Pure gesture engine event-flood: `100,000` events in `2.88 ms` (`28.8 ns/event`, throttled to `1,206` emits)
+- Core Audio `set_scalar` (`n=10`, includes cold first wake): `p50 = 2.46 ms`, `p95/max = 147.98 ms` (`Speakers (Realtek(R) Audio)`)
+- WMI `get_current` (`n=5`): `p50 = 5.12 ms`, `max = 12.47 ms` (`DISPLAY\LGD06C3\4&1b1a12c8&1&UID8388688_0`)
+- WMI `set_percent` + readback (`n=5`): `p50 = 20.70 ms`, `max = 27.80 ms`
+- Pure gesture engine event-flood: `100,000` events in `8.13 ms` (`81.3 ns/event`, throttled to `1,206` emits)
 
 PE import table of `edgetap.exe` (`v0.7.0`, 20 DLLs — `dxva2.dll` absent):
 `advapi32.dll`, `api-ms-win-core-synch-l1-2-0.dll`, `api-ms-win-crt-heap-l1-1-0.dll`, `api-ms-win-crt-locale-l1-1-0.dll`, `api-ms-win-crt-math-l1-1-0.dll`, `api-ms-win-crt-runtime-l1-1-0.dll`, `api-ms-win-crt-stdio-l1-1-0.dll`, `api-ms-win-crt-string-l1-1-0.dll`, `bcryptprimitives.dll`, `combase.dll`, `dwmapi.dll`, `gdi32.dll`, `hid.dll`, `KERNEL32.dll`, `ntdll.dll`, `ole32.dll`, `oleaut32.dll`, `shell32.dll`, `user32.dll`, `VCRUNTIME140.dll`.
