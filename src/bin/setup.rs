@@ -948,6 +948,8 @@ mod win_setup {
             on_progress(98, "Launching EdgeTap...");
             let mut cmd = Command::new(&installed_exe);
             cmd.current_dir(&opts.install_dir);
+            // Detach launched GUI app so callers waiting on Setup.exe (e.g. Start-Process -Wait) return cleanly.
+            cmd.creation_flags(0x0000_0208); // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
             if opts.portable {
                 cmd.arg("--config")
                     .arg(opts.install_dir.join("config.toml"));

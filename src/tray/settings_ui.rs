@@ -29,12 +29,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW,
     DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetSystemMetrics,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL,
-    LBS_NOTIFY, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW, RegisterClassW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SendMessageW, SetForegroundWindow,
-    SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETFONT, WM_SETICON, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    LBS_NOTIFY, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MINMAXINFO, MessageBoxW,
+    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
+    ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN,
+    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
+    WM_SETFONT, WM_SETICON, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{PCSTR, PCWSTR};
 
@@ -542,6 +543,29 @@ pub struct UiCallbacks {
     pub on_exit_requested: fn(),
 }
 
+#[derive(Clone, Copy)]
+enum LayoutKind {
+    HeaderFixed,
+    HeaderStretchW,
+    Content,
+    FooterStatus,
+    FooterRight,
+}
+
+#[derive(Clone, Copy)]
+struct LayoutEntry {
+    hwnd: HWND,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    kind: LayoutKind,
+}
+
+thread_local! {
+    static CREATING_LAYOUT: std::cell::RefCell<Vec<LayoutEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 struct AppUiState {
     hwnd: HWND,
     dpi: u32,
@@ -554,6 +578,7 @@ struct AppUiState {
     draft_cfg: EdgeTapConfig,
     selected_slot: usize,
     page_ctrls: [Vec<HWND>; PAGE_COUNT],
+    layout: Vec<LayoutEntry>,
 
     // Brushes & fonts (destroyed cleanly on close!)
     br_header: HBRUSH,
@@ -819,7 +844,103 @@ fn mk(
     if let Some(v) = bucket {
         v.push(hwnd);
     }
+    let kind = if y < HDR_H && x == 64 && w > 300 {
+        LayoutKind::HeaderStretchW
+    } else if y < HDR_H {
+        LayoutKind::HeaderFixed
+    } else if y >= FOOTER_Y && cls == "BUTTON" {
+        LayoutKind::FooterRight
+    } else if y >= FOOTER_Y {
+        LayoutKind::FooterStatus
+    } else {
+        LayoutKind::Content
+    };
+    CREATING_LAYOUT.with(|c| {
+        if let Ok(mut v) = c.try_borrow_mut() {
+            v.push(LayoutEntry {
+                hwnd,
+                x,
+                y,
+                w,
+                h,
+                kind,
+            });
+        }
+    });
     hwnd
+}
+
+fn content_offsets(client: &RECT, dpi: u32) -> (i32, i32, i32, i32) {
+    let base_w = scale_dpi(WIN_W, dpi);
+    let base_h = scale_dpi(WIN_H, dpi);
+    let extra_w = (client.right - base_w).max(0);
+    let extra_h = (client.bottom - base_h).max(0);
+    let ox = extra_w / 2;
+    let oy = (extra_h / 2).min(scale_dpi(48, dpi));
+    (extra_w, extra_h, ox, oy)
+}
+
+fn apply_layout_unlocked(hwnd: HWND) {
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    if client.right <= 0 || client.bottom <= 0 {
+        return;
+    }
+    let snap = APP_UI.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let ui = g.as_ref()?;
+        Some((ui.dpi, ui.layout.clone()))
+    });
+    let Some((d, entries)) = snap else {
+        return;
+    };
+    let (extra_w, extra_h, ox, oy) = content_offsets(&client, d);
+    for e in entries {
+        let (x, y, w, h) = match e.kind {
+            LayoutKind::HeaderFixed => (
+                scale_dpi(e.x, d),
+                scale_dpi(e.y, d),
+                scale_dpi(e.w, d),
+                scale_dpi(e.h, d),
+            ),
+            LayoutKind::HeaderStretchW => (
+                scale_dpi(e.x, d),
+                scale_dpi(e.y, d),
+                scale_dpi(e.w, d) + extra_w,
+                scale_dpi(e.h, d),
+            ),
+            LayoutKind::Content => (
+                scale_dpi(e.x, d) + ox,
+                scale_dpi(e.y, d) + oy,
+                scale_dpi(e.w, d),
+                scale_dpi(e.h, d),
+            ),
+            LayoutKind::FooterStatus => (
+                scale_dpi(e.x, d),
+                scale_dpi(e.y, d) + extra_h,
+                scale_dpi(e.w, d) + extra_w,
+                scale_dpi(e.h, d),
+            ),
+            LayoutKind::FooterRight => (
+                scale_dpi(e.x, d) + extra_w,
+                scale_dpi(e.y, d) + extra_h,
+                scale_dpi(e.w, d),
+                scale_dpi(e.h, d),
+            ),
+        };
+        let _ = unsafe {
+            SetWindowPos(
+                e.hwnd,
+                None,
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
+            )
+        };
+    }
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
 }
 
 pub fn active_hwnd() -> Option<HWND> {
@@ -1980,6 +2101,31 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
 
 fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
     let d = ui.dpi;
+    let (_extra_w, _extra_h, ox_px, oy_px) = content_offsets(client, d);
+    let ftr_h = scale_dpi(WIN_H - FOOTER_Y, d);
+    let ftr_y = (client.bottom - ftr_h).max(scale_dpi(HDR_H + 100, d));
+    // Helper converting 96-DPI base content coordinates + centering offsets into physical px.
+    let cx = |px96: i32| scale_dpi(px96, d) + ox_px;
+    let cy = |py96: i32| scale_dpi(py96, d) + oy_px;
+    let draw_card_off = |x: i32, y: i32, w: i32, h: i32| unsafe {
+        let pen = CreatePen(PS_SOLID, 1, COL_CARD_BORDER);
+        let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
+        let old_b = SelectObject(hdc, HGDIOBJ(ui.br_card.0));
+        let r = scale_dpi(8, d);
+        let _ = RoundRect(
+            hdc,
+            cx(x),
+            cy(y),
+            cx(x) + scale_dpi(w, d),
+            cy(y) + scale_dpi(h, d),
+            r,
+            r,
+        );
+        SelectObject(hdc, old_b);
+        SelectObject(hdc, old_p);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+    };
+    let _ = draw_card;
     unsafe {
         // Canvas background
         FillRect(hdc, client, ui.br_canvas);
@@ -2008,7 +2154,7 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             br_acc,
         );
 
-        // Header right-side live state pill badge
+        // Header right-side live state pill badge (anchored to right edge)
         let (badge_col, badge_txt) = match ui.badge_state {
             2 => (COL_STATUS_ERR, "DISABLED"),
             1 => (COL_STATUS_WARN, "PAUSED"),
@@ -2018,9 +2164,9 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         let pen_badge = CreatePen(PS_SOLID, 1, badge_col);
         let ob = SelectObject(hdc, HGDIOBJ(br_badge.0));
         let op = SelectObject(hdc, HGDIOBJ(pen_badge.0));
-        let bx1 = scale_dpi(776, d);
+        let bx2 = client.right - scale_dpi(24, d);
+        let bx1 = bx2 - scale_dpi(100, d);
         let by1 = scale_dpi(20, d);
-        let bx2 = scale_dpi(876, d);
         let by2 = scale_dpi(46, d);
         let _ = RoundRect(hdc, bx1, by1, bx2, by2, scale_dpi(12, d), scale_dpi(12, d));
         SelectObject(hdc, ob);
@@ -2052,9 +2198,8 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
 
-        // Sidebar
+        // Sidebar (full height between header and footer)
         let sb_w = scale_dpi(SIDEBAR_W, d);
-        let ftr_y = scale_dpi(FOOTER_Y, d);
         FillRect(
             hdc,
             &RECT {
@@ -2167,10 +2312,10 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         SelectObject(hdc, HGDIOBJ(ui.font_h1.0));
         SetTextColor(hdc, COL_TEXT_DARK);
         let mut pt_rc = RECT {
-            left: scale_dpi(220, d),
-            top: scale_dpi(82, d),
-            right: scale_dpi(876, d),
-            bottom: scale_dpi(108, d),
+            left: cx(220),
+            top: cy(82),
+            right: cx(876),
+            bottom: cy(108),
         };
         let mut ptw = draw_w(ptitle);
         let _ = DrawTextW(
@@ -2183,10 +2328,10 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         SelectObject(hdc, HGDIOBJ(ui.font_small.0));
         SetTextColor(hdc, COL_TEXT_MUTED);
         let mut ps_rc = RECT {
-            left: scale_dpi(220, d),
-            top: scale_dpi(109, d),
-            right: scale_dpi(876, d),
-            bottom: scale_dpi(128, d),
+            left: cx(220),
+            top: cy(109),
+            right: cx(876),
+            bottom: cy(128),
         };
         let mut psw = draw_w(psub);
         let _ = DrawTextW(
@@ -2200,46 +2345,50 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         FillRect(
             hdc,
             &RECT {
-                left: scale_dpi(220, d),
-                top: scale_dpi(132, d),
-                right: scale_dpi(876, d),
-                bottom: scale_dpi(133, d),
+                left: cx(220),
+                top: cy(132),
+                right: cx(876),
+                bottom: cy(133),
             },
             br_div,
         );
         let _ = DeleteObject(HGDIOBJ(br_div.0));
 
+        // Offset zone map origin in logical 96-DPI units matching physical (ox_px, oy_px).
+        let map_ox = (ox_px as i64 * 96 / d as i64) as i32;
+        let map_oy = (oy_px as i64 * 96 / d as i64) as i32;
+
         // Page-specific card frames + live zone maps
         match ui.active_page {
             0 => {
-                draw_card(hdc, d, 220, 144, 336, 232, ui.br_card);
-                draw_card(hdc, d, 572, 144, 304, 232, ui.br_card);
-                draw_card(hdc, d, 220, 392, 656, 158, ui.br_card);
-                draw_zone_map(hdc, ui, 234, 174, 308, 174);
+                draw_card_off(220, 144, 336, 232);
+                draw_card_off(572, 144, 304, 232);
+                draw_card_off(220, 392, 656, 158);
+                draw_zone_map(hdc, ui, 234 + map_ox, 174 + map_oy, 308, 174);
             }
             1 => {
-                draw_card(hdc, d, 220, 144, 656, 128, ui.br_card);
-                draw_card(hdc, d, 220, 286, 656, 152, ui.br_card);
-                draw_card(hdc, d, 220, 452, 656, 110, ui.br_card);
+                draw_card_off(220, 144, 656, 128);
+                draw_card_off(220, 286, 656, 152);
+                draw_card_off(220, 452, 656, 110);
             }
             2 => {
-                draw_card(hdc, d, 220, 144, 656, 276, ui.br_card);
-                draw_card(hdc, d, 220, 434, 656, 128, ui.br_card);
-                draw_zone_map(hdc, ui, 338, 166, 420, 232);
+                draw_card_off(220, 144, 656, 276);
+                draw_card_off(220, 434, 656, 128);
+                draw_zone_map(hdc, ui, 338 + map_ox, 166 + map_oy, 420, 232);
             }
             3 => {
-                draw_card(hdc, d, 220, 144, 656, 198, ui.br_card);
-                draw_card(hdc, d, 220, 356, 656, 206, ui.br_card);
+                draw_card_off(220, 144, 656, 198);
+                draw_card_off(220, 356, 656, 206);
             }
             4 => {
-                draw_card(hdc, d, 220, 144, 656, 126, ui.br_card);
-                draw_card(hdc, d, 220, 284, 656, 142, ui.br_card);
-                draw_card(hdc, d, 220, 440, 656, 122, ui.br_card);
+                draw_card_off(220, 144, 656, 126);
+                draw_card_off(220, 284, 656, 142);
+                draw_card_off(220, 440, 656, 122);
             }
             5 => {
-                draw_card(hdc, d, 220, 144, 656, 156, ui.br_card);
-                draw_card(hdc, d, 220, 314, 656, 112, ui.br_card);
-                draw_card(hdc, d, 220, 440, 656, 122, ui.br_card);
+                draw_card_off(220, 144, 656, 156);
+                draw_card_off(220, 314, 656, 112);
+                draw_card_off(220, 440, 656, 122);
             }
             _ => {}
         }
@@ -2294,6 +2443,25 @@ unsafe extern "system" fn app_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_GETMINMAXINFO => {
+            let dpi = APP_UI
+                .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|u| u.dpi)))
+                .unwrap_or_else(|| unsafe { GetDpiForWindow(hwnd) }.max(96));
+            let (min_w, min_h) = calc_win_size(WIN_W, WIN_H, WS_OVERLAPPEDWINDOW, dpi);
+            unsafe {
+                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                mmi.ptMinTrackSize.x = min_w;
+                mmi.ptMinTrackSize.y = min_h;
+            }
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            // Skip relayout while minimized (SIZE_MINIMIZED = 1).
+            if wparam.0 != 1 {
+                apply_layout_unlocked(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
@@ -2324,11 +2492,15 @@ unsafe extern "system" fn app_wnd_proc(
                 }
             });
             if let Some(d) = changed {
+                let mut client = RECT::default();
+                let _ = unsafe { GetClientRect(hwnd, &mut client) };
+                let ftr_y =
+                    (client.bottom - scale_dpi(WIN_H - FOOTER_Y, d)).max(scale_dpi(HDR_H, d));
                 let rc = RECT {
                     left: 0,
                     top: scale_dpi(HDR_H, d),
                     right: scale_dpi(SIDEBAR_W, d),
-                    bottom: scale_dpi(FOOTER_Y, d),
+                    bottom: ftr_y,
                 };
                 let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rc), false) };
             }
@@ -2364,8 +2536,10 @@ unsafe extern "system" fn app_wnd_proc(
                     y: rc.top,
                 };
                 let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+                let mut client = RECT::default();
+                let _ = unsafe { GetClientRect(hwnd, &mut client) };
                 let hdr_h = scale_dpi(HDR_H, ui.dpi);
-                let ftr_y = scale_dpi(FOOTER_Y, ui.dpi);
+                let ftr_y = (client.bottom - scale_dpi(WIN_H - FOOTER_Y, ui.dpi)).max(hdr_h);
                 if pt.y < hdr_h {
                     unsafe {
                         SetBkColor(hdc, COL_HEADER_BG);
@@ -2747,7 +2921,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
     unsafe { RegisterClassW(&wc) };
 
     let dpi = unsafe { GetDpiForSystem() }.max(96);
-    let style = WS_CAPTION | WS_SYSMENU;
+    // WS_OVERLAPPEDWINDOW provides native Minimize, Maximize/Restore, Close, Snap Layouts, and resize borders.
+    let style = WS_OVERLAPPEDWINDOW;
     let (win_w, win_h) = calc_win_size(WIN_W, WIN_H, style, dpi);
     let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
@@ -2821,6 +2996,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
     let chk_st = hid | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32;
     let btn_st = hid | WS_TABSTOP.0;
 
+    CREATING_LAYOUT.with(|c| {
+        if let Ok(mut v) = c.try_borrow_mut() {
+            v.clear();
+        }
+    });
     // Header chrome
     let pic = mk(
         hwnd,
@@ -4964,6 +5144,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         Some(p5),
     );
 
+    let layout = CREATING_LAYOUT.with(|c| {
+        c.try_borrow_mut()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default()
+    });
     let init_cfg = controller.config();
     APP_UI.with(|c| {
         *c.borrow_mut() = Some(AppUiState {
@@ -4978,6 +5163,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             draft_cfg: init_cfg.clone(),
             selected_slot: 0,
             page_ctrls: pages,
+            layout,
             br_header,
             br_sidebar,
             br_canvas,

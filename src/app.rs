@@ -262,8 +262,14 @@ pub fn is_autostart_enabled() -> bool {
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             let raw = String::from_utf16_lossy(&words);
-            let trimmed = raw.trim_end_matches('\0').trim().trim_matches('"');
-            !trimmed.is_empty() && Path::new(trimmed).exists()
+            let s = raw.trim_end_matches('\0').trim();
+            // Handle quoted executables with trailing arguments such as `"C:\...\edgetap.exe" --background`.
+            let exe_part = if let Some(after_q) = s.strip_prefix('"') {
+                after_q.split('"').next().unwrap_or("")
+            } else {
+                s.split_whitespace().next().unwrap_or("")
+            };
+            !exe_part.is_empty() && Path::new(exe_part).exists()
         } else {
             false
         }

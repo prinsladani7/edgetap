@@ -30,10 +30,7 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.8.0`):
-- `cargo fmt --check`: **PASS**
-- `cargo clippy --all-targets --all-features -- -D warnings`: **PASS**
-- `cargo test`: **PASS** (`30 passed, 0 failed` — incl. 5-slot parallel-mode Synaptics `VID=06CB PID=CE65` decoder & dropped-contact cancellation)
-- `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Visual QA at `144 DPI (150%)`: all 6 pages of `EdgeTapAppWindowV8` (`page_0..5` + Corner Actions App/URL views) captured & inspected — zero overlap, zero truncation, crisp `&` rendering, pixel-exact centered badges/labels, aligned `LB_SETTABSTOPS` table columns: **PASS**
-- Single-instance handoff (`SECOND_INSTANCE_EXIT=0`), `Save && Apply` roundtrip, and `Hide to Tray` lazy-DLL check (`WS=1.66 MB`, `Private=2.79 MB`, `comdlg32=False`, `AUDIOSES=False`, `fastprox=False`): **PASS**
+Additional automated checks run (`v0.8.1`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`30/30`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- Window chrome & responsive layout QA (`144 DPI / 150%`): Minimize (`IS_ICONIC=True`), Maximize/Restore (`IS_ZOOMED=True`, `1942x1030`), centered cards with full-bleed header/sidebar/footer (`normal.png`, `max_overview.png`, `max_zones.png`): **PASS**
+- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_V081_EXIT=0`, `REG_VER=0.8.1`), `AUTOSTART_CHECKBOX_CHECKED=True`, second Start Menu launch (`SECOND_START_MENU_LAUNCH_EXIT=0`): **PASS**

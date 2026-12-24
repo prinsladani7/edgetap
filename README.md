@@ -24,7 +24,7 @@ Right-click the **EdgeTap** tray icon to:
 - View the **exact active input mode** and backend availability (`Touchpad mode available (RawInput PTP)` vs `Touchpad scoped mode (WM_POINTER)` vs `Screen-edge fallback active (display edges)` vs `Disabled`)
 - Toggle **Enabled**, **Pause Gestures**, **Speaker Mute**, or **Microphone Mute** (with instant OSD cue)
 - Switch **Input Mode**
-- Open the sleek **6-page native Win32 EdgeTap App Window** (`900×640`, Common Controls v6, Per-Monitor DPI V2, dark slate header/sidebar + teal accent, rounded cards) — also opens automatically on interactive launch, and clicking the shortcut a second time focuses the existing window!
+- Open the sleek **6-page native Win32 EdgeTap App Window** (`900×640` minimum, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Common Controls v6, Per-Monitor DPI V2, dark slate header/sidebar + teal accent, rounded cards) — also opens automatically on interactive launch, and clicking the shortcut a second time focuses the existing window!
   - **Overview:** live 4-edge Touchpad Zone Map, hardware/backend status card, quick Test Vol/Bri/Diagnostics buttons, and live Enable/Pause/Startup/OSD/Notifications toggles.
   - **Edges & Sliders:** full Volume & Brightness controls (enable, edge, axis, invert, `%/pad`, min/max %, rate Hz, backend, optional DXVA2 probe) plus optional Left/Top Extra Edges (7 actions, invert, `step_ratio %`).
   - **Zones & Preview:** large live Touchpad Zone Map with separate Left, Top, Right, Bottom, Corner Width, and Corner Height ratios.
@@ -51,7 +51,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
 5. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder).
 
-A portable ZIP (`edgetap-0.8.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.8.1-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 
