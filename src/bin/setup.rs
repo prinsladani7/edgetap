@@ -650,7 +650,11 @@ mod win_setup {
         .ok()
         .map_err(|e| format!("Opening autostart registry key failed: {e}"))?;
         let res = if enable {
-            set_reg_sz(hkey, RUN_VALUE, &format!("\"{}\"", exe_path.display()))
+            set_reg_sz(
+                hkey,
+                RUN_VALUE,
+                &format!("\"{}\" --background", exe_path.display()),
+            )
         } else {
             let vw = wide(RUN_VALUE);
             let r = unsafe { RegDeleteValueW(hkey, PCWSTR(vw.as_ptr())) };

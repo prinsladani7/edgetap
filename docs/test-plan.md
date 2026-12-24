@@ -30,9 +30,10 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.7.1`):
+Additional automated checks run (`v0.8.0`):
 - `cargo fmt --check`: **PASS**
 - `cargo clippy --all-targets --all-features -- -D warnings`: **PASS**
 - `cargo test`: **PASS** (`30 passed, 0 failed` — incl. 5-slot parallel-mode Synaptics `VID=06CB PID=CE65` decoder & dropped-contact cancellation)
 - `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Interactive `EdgeTap-Setup.exe` GUI (invalid-path inline error + portable Extract completion dialog + Standard Install completion dialog) and Settings GUI (`Save && Apply`, `Test Volume`, `Reset`, `Close`): **PASS** (`0` Event Log crashes)
+- Visual QA at `144 DPI (150%)`: all 6 pages of `EdgeTapAppWindowV8` (`page_0..5` + Corner Actions App/URL views) captured & inspected — zero overlap, zero truncation, crisp `&` rendering, pixel-exact centered badges/labels, aligned `LB_SETTABSTOPS` table columns: **PASS**
+- Single-instance handoff (`SECOND_INSTANCE_EXIT=0`), `Save && Apply` roundtrip, and `Hide to Tray` lazy-DLL check (`WS=1.66 MB`, `Private=2.79 MB`, `comdlg32=False`, `AUDIOSES=False`, `fastprox=False`): **PASS**

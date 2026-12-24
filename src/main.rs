@@ -51,6 +51,7 @@ fn main() {
             "  --verify-roundtrip     Test Core Audio & WMI brightness write+readback+restore"
         );
         println!("  --diagnostics          Write diagnostic report markdown and print summary");
+        println!("  --background           Start minimized to the system tray");
         println!("  --uninstall-autostart  Remove HKCU Run\\EdgeTap entry");
         return;
     }
@@ -125,8 +126,15 @@ fn main() {
     let _guard = match SingleInstanceGuard::acquire() {
         Ok(g) => g,
         Err(msg) => {
-            show_already_running_notice(&msg);
-            std::process::exit(2);
+            // Focus the already-running EdgeTap app window instead of showing an error popup.
+            if !args.iter().any(|a| a == "--background") && edgetap::tray::focus_existing_instance()
+            {
+                return;
+            }
+            if !args.iter().any(|a| a == "--background") {
+                show_already_running_notice(&msg);
+            }
+            std::process::exit(0);
         }
     };
 
@@ -138,7 +146,8 @@ fn main() {
         }
     };
 
-    let loop_res = edgetap::tray::run_tray_loop(Arc::clone(&controller));
+    let open_window_on_start = !args.iter().any(|a| a == "--background");
+    let loop_res = edgetap::tray::run_tray_loop(Arc::clone(&controller), open_window_on_start);
     if let Ok(mut inner) = Arc::try_unwrap(controller) {
         inner.shutdown();
     }

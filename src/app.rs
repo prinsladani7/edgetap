@@ -292,7 +292,7 @@ pub fn set_autostart_enabled(enabled: bool, exe_path: &Path) -> Result<(), Strin
     .map_err(|e| format!("RegOpenKeyExW(Run) failed: {e}"))?;
 
     let result = if enabled {
-        let quoted = format!("\"{}\"", exe_path.display());
+        let quoted = format!("\"{}\" --background", exe_path.display());
         let data_w: Vec<u16> = quoted.encode_utf16().chain(Some(0)).collect();
         let bytes =
             unsafe { std::slice::from_raw_parts(data_w.as_ptr().cast::<u8>(), data_w.len() * 2) };
@@ -782,6 +782,30 @@ impl AppController {
 
     pub fn log_warn(&self, component: &str, msg: &str) {
         self.logger.warn(component, msg);
+    }
+
+    pub fn dropped_counts(&self) -> (u64, u64) {
+        let dropped_in = self
+            .adapter
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|a| a.dropped_events())
+            .unwrap_or(0)
+            + self.dropped_counter.load(Ordering::Relaxed);
+        (dropped_in, self.dropped_actions.load(Ordering::Relaxed))
+    }
+
+    pub fn test_action(&self, action: &ActionConfig) -> Result<String, String> {
+        let cfg = self.config();
+        let exec =
+            SafeActionExecutor::new(0, &cfg.recognition.allowed_url_schemes, self.volume.clone());
+        match exec.execute(action) {
+            ActionResult::Executed { action } => Ok(format!("Executed: {action}")),
+            ActionResult::Skipped { reason } => Ok(format!("Skipped: {reason}")),
+            ActionResult::Unavailable { reason } => Err(format!("Unavailable: {reason}")),
+            ActionResult::Rejected { reason } => Err(format!("Rejected: {reason}")),
+        }
     }
 
     pub fn test_brightness_pulse(&self) -> Result<String, String> {
