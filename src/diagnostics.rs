@@ -160,6 +160,16 @@ pub fn build_diagnostics_markdown(inp: &DiagnosticsInput<'_>) -> String {
         "- Fallback defaults active: `{}`\n",
         inp.config_report.used_fallback_defaults
     ));
+    let c = &inp.config_report.config;
+    s.push_str(&format!(
+        "- Features: osd=`{}`, pause_in_fullscreen=`{}`, pause_hotkey=`{:?}`, left_edge=`{:?}`, top_edge=`{:?}`, excluded_apps_count=`{}`\n",
+        c.app.show_osd,
+        c.app.pause_in_fullscreen,
+        c.app.pause_hotkey,
+        c.extra_edges.left_action,
+        c.extra_edges.top_action,
+        c.app.excluded_apps.len()
+    ));
     if inp.config_report.issues.is_empty() {
         s.push_str("- Validation issues: none\n");
     } else {

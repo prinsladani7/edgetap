@@ -123,4 +123,13 @@ preset = "Win+Tab"
             .iter()
             .any(|i| i.key == "extra_edges.step_ratio")
     );
+
+    let mut bad_ex = EdgeTapConfig::default();
+    bad_ex.app.excluded_apps = vec!["game.exe\n".to_string()];
+    assert!(
+        bad_ex
+            .validate()
+            .iter()
+            .any(|i| i.key == "app.excluded_apps")
+    );
 }

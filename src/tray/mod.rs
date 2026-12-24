@@ -89,6 +89,8 @@ const COL_CORNER_FILL: COLORREF = COLORREF(0x0081_B910); // #10B981 mint corner 
 // Tray menu command IDs
 const CMD_TOGGLE_ENABLED: usize = 2001;
 const CMD_TOGGLE_PAUSE: usize = 2002;
+const CMD_TOGGLE_SPEAKER_MUTE: usize = 2003;
+const CMD_TOGGLE_MIC_MUTE: usize = 2004;
 const CMD_MODE_PTP_PREFERRED: usize = 2010;
 const CMD_MODE_PTP_RAW: usize = 2011;
 const CMD_MODE_PTP_PTR: usize = 2012;
@@ -668,6 +670,24 @@ fn show_context_menu(state: &mut TrayState) {
             PCWSTR(pa_txt.as_ptr()),
         )
     };
+    let spk_txt = wide("Toggle Speaker Mute");
+    let _ = unsafe {
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_TOGGLE_SPEAKER_MUTE,
+            PCWSTR(spk_txt.as_ptr()),
+        )
+    };
+    let mic_txt = wide("Toggle Microphone Mute");
+    let _ = unsafe {
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_TOGGLE_MIC_MUTE,
+            PCWSTR(mic_txt.as_ptr()),
+        )
+    };
 
     if let Ok(sub) = unsafe { CreatePopupMenu() } {
         let modes = [
@@ -790,6 +810,16 @@ fn handle_tray_command(state: &mut TrayState, cmd_id: usize) {
             let next = !state.controller.is_paused();
             state.controller.set_paused(next);
             add_or_update_tray_icon(state, true);
+        }
+        CMD_TOGGLE_SPEAKER_MUTE => {
+            if let Err(e) = state.controller.toggle_speaker_mute() {
+                show_msg(state.hwnd, "EdgeTap Audio", &e, true);
+            }
+        }
+        CMD_TOGGLE_MIC_MUTE => {
+            if let Err(e) = state.controller.toggle_mic_mute() {
+                show_msg(state.hwnd, "EdgeTap Microphone", &e, true);
+            }
         }
         CMD_MODE_PTP_PREFERRED => switch_mode(state, InputMode::PtpPreferred),
         CMD_MODE_PTP_RAW => switch_mode(state, InputMode::PtpRawInput),
@@ -2460,11 +2490,14 @@ fn save_from_settings(state: &mut TrayState) {
 
     match result {
         Ok(()) => {
-            sync_pause_hotkey(state.hwnd, state.controller.config().app.pause_hotkey);
+            let hk_res = sync_pause_hotkey(state.hwnd, state.controller.config().app.pause_hotkey);
             add_or_update_tray_icon(state, true);
             if let Some(sh2) = &mut state.settings {
                 populate_settings_controls(sh2, &state.controller);
-                set_inline_status(sh2, "Saved and applied cleanly.", 1);
+                match hk_res {
+                    Ok(()) => set_inline_status(sh2, "Saved and applied cleanly.", 1),
+                    Err(w) => set_inline_status(sh2, &format!("Saved ({w})"), 2),
+                }
             }
         }
         Err(e) => {
@@ -2635,7 +2668,7 @@ unsafe extern "system" fn settings_wnd_proc(
                                         set_inline_status(sh, &e, 2);
                                     }
                                 } else {
-                                    sync_pause_hotkey(
+                                    let _ = sync_pause_hotkey(
                                         state.hwnd,
                                         state.controller.config().app.pause_hotkey,
                                     );
@@ -2727,19 +2760,26 @@ unsafe extern "system" fn settings_wnd_proc(
     }
 }
 
-fn sync_pause_hotkey(hwnd: HWND, hotkey: PauseHotkey) {
+fn sync_pause_hotkey(hwnd: HWND, hotkey: PauseHotkey) -> Result<(), String> {
     let _ = unsafe { UnregisterHotKey(Some(hwnd), PAUSE_HOTKEY_ID) };
-    let spec: Option<(HOT_KEY_MODIFIERS, u32)> = match hotkey {
+    let spec: Option<(HOT_KEY_MODIFIERS, u32, &str)> = match hotkey {
         PauseHotkey::None => None,
-        PauseHotkey::CtrlAltP => Some((MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'P' as u32)),
+        PauseHotkey::CtrlAltP => Some((
+            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+            b'P' as u32,
+            "Ctrl+Alt+P",
+        )),
         PauseHotkey::CtrlAltShiftE => Some((
             MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
             b'E' as u32,
+            "Ctrl+Alt+Shift+E",
         )),
     };
-    if let Some((mods, vk)) = spec {
-        let _ = unsafe { RegisterHotKey(Some(hwnd), PAUSE_HOTKEY_ID, mods, vk) };
+    if let Some((mods, vk, label)) = spec {
+        unsafe { RegisterHotKey(Some(hwnd), PAUSE_HOTKEY_ID, mods, vk) }
+            .map_err(|_| format!("Hotkey {label} is already in use by another app"))?;
     }
+    Ok(())
 }
 
 unsafe extern "system" fn tray_wnd_proc(
@@ -2807,7 +2847,16 @@ unsafe extern "system" fn tray_wnd_proc(
                 true
             }
             WM_POWERBROADCAST => {
-                state.controller.notify_power_event();
+                // Ignore battery percentage ticks (PBT_APMPOWERSTATUSCHANGE); only react to suspend/resume.
+                const PBT_APMSUSPEND: usize = 0x0004;
+                const PBT_APMRESUMESUSPEND: usize = 0x0007;
+                const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+                if matches!(
+                    wparam.0,
+                    PBT_APMSUSPEND | PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC
+                ) {
+                    state.controller.notify_power_event();
+                }
                 true
             }
             WM_DISPLAYCHANGE => {
@@ -2877,7 +2926,9 @@ pub fn run_tray_loop(controller: Arc<AppController>) -> Result<(), String> {
         let target = HWND(hwnd_raw as *mut c_void);
         let _ = unsafe { PostMessageW(Some(target), WM_OSD_NOTIFY, WPARAM(0), LPARAM(0)) };
     })));
-    sync_pause_hotkey(hwnd, initial_hk);
+    if let Err(e) = sync_pause_hotkey(hwnd, initial_hk) {
+        controller.log_warn("hotkey", &e);
+    }
 
     let state = TrayState {
         controller,

@@ -69,6 +69,9 @@ impl VolumeControl for LazyCoreAudio {
     fn toggle_mute(&self) -> Result<bool, crate::events::BackendError> {
         self.get_or_init()?.toggle_mute()
     }
+    fn toggle_mic_mute(&self) -> Result<bool, crate::events::BackendError> {
+        self.get_or_init()?.toggle_mic_mute()
+    }
     fn endpoint_name(&self) -> Result<String, crate::events::BackendError> {
         self.get_or_init()?.endpoint_name()
     }
@@ -744,6 +747,43 @@ impl AppController {
         ))
     }
 
+    pub fn toggle_speaker_mute(&self) -> Result<bool, String> {
+        let vol = self
+            .volume
+            .as_ref()
+            .ok_or_else(|| "Audio backend unavailable".to_string())?;
+        let muted = vol.toggle_mute().map_err(|e| e.to_string())?;
+        self.emit_osd(OsdEvent {
+            label: if muted {
+                "Speaker Muted"
+            } else {
+                "Speaker Unmuted"
+            }
+            .to_string(),
+            percent: None,
+            accent_rgb: if muted { 0x0026_26DC } else { 0x00F8_BD38 },
+        });
+        Ok(muted)
+    }
+
+    pub fn toggle_mic_mute(&self) -> Result<bool, String> {
+        let vol = self
+            .volume
+            .as_ref()
+            .ok_or_else(|| "Audio backend unavailable".to_string())?;
+        let muted = vol.toggle_mic_mute().map_err(|e| e.to_string())?;
+        self.emit_osd(OsdEvent {
+            label: if muted { "Mic Muted" } else { "Mic Live" }.to_string(),
+            percent: None,
+            accent_rgb: if muted { 0x0026_26DC } else { 0x0081_B910 },
+        });
+        Ok(muted)
+    }
+
+    pub fn log_warn(&self, component: &str, msg: &str) {
+        self.logger.warn(component, msg);
+    }
+
     pub fn test_brightness_pulse(&self) -> Result<String, String> {
         if self.config().brightness.backend == BrightnessBackendKind::Disabled {
             return Err("Brightness backend is disabled in configuration".to_string());
@@ -1169,6 +1209,59 @@ fn dispatch_commands(
     }
 }
 
+fn friendly_action_osd_label(action: &str) -> (String, u32) {
+    if action.starts_with("toggle_mic_mute(muted=true") {
+        ("Mic Muted".to_string(), 0x0026_26DC)
+    } else if action.starts_with("toggle_mic_mute(muted=false") {
+        ("Mic Live".to_string(), 0x0081_B910)
+    } else if action.starts_with("toggle_mute(muted=true") {
+        ("Speaker Muted".to_string(), 0x0026_26DC)
+    } else if action.starts_with("toggle_mute(muted=false") {
+        ("Speaker Unmuted".to_string(), 0x00F8_BD38)
+    } else if action == "media_play_pause" {
+        ("Play / Pause".to_string(), 0x00A6_B814)
+    } else if action == "lock_screen" {
+        ("PC Locked".to_string(), 0x00A6_B814)
+    } else if let Some(rest) = action.strip_prefix("run_hotkey(") {
+        let key = rest.trim_end_matches(')');
+        let label = match key {
+            "Win+Shift+S" => "Screenshot",
+            "Ctrl+Shift+Esc" => "Task Manager",
+            "Win+D" => "Show Desktop",
+            "Win+E" => "File Explorer",
+            "Win+Tab" => "Task View",
+            "Win+V" => "Clipboard",
+            "Win+." => "Emoji Picker",
+            "Ctrl+Shift+Tab" => "Prev Tab",
+            "Ctrl+Tab" => "Next Tab",
+            "Ctrl+W" => "Close Tab",
+            "Ctrl+Shift+T" => "Reopen Tab",
+            "Ctrl+Win+Left" => "Prev Desktop",
+            "Ctrl+Win+Right" => "Next Desktop",
+            "Ctrl+Plus" => "Zoom In",
+            "Ctrl+Minus" => "Zoom Out",
+            "VolumeMute" => "Mute Toggle",
+            "MediaPlayPause" => "Play / Pause",
+            "MediaNext" => "Next Track",
+            "MediaPrev" => "Prev Track",
+            "MediaStop" => "Stop Media",
+            other => other,
+        };
+        (label.to_string(), 0x00A6_B814)
+    } else if let Some(rest) = action.strip_prefix("launch_app(") {
+        let path_str = rest.trim_end_matches(')');
+        let stem = Path::new(path_str)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("App");
+        (format!("Opened {stem}"), 0x00A6_B814)
+    } else if action.starts_with("open_url(") {
+        ("Opened Link".to_string(), 0x00A6_B814)
+    } else {
+        (action.to_string(), 0x00A6_B814)
+    }
+}
+
 fn action_worker_loop(
     rx: mpsc::Receiver<ActionJob>,
     volume: Option<Arc<dyn VolumeControl>>,
@@ -1195,8 +1288,17 @@ fn action_worker_loop(
         &cfg.recognition.allowed_url_schemes,
         volume.clone(),
     );
+    let mut pending_next: Option<ActionJob> = None;
 
-    while let Ok(job) = rx.recv() {
+    loop {
+        let job = match pending_next.take() {
+            Some(j) => j,
+            None => match rx.recv() {
+                Ok(j) => j,
+                Err(_) => break,
+            },
+        };
+
         match job {
             ActionJob::Shutdown => break,
             ActionJob::ReloadExecutor(new_cfg) => {
@@ -1220,7 +1322,16 @@ fn action_worker_loop(
                     }
                 }
             }
-            ActionJob::SetVolume(scalar) => {
+            ActionJob::SetVolume(mut scalar) => {
+                // Coalesce stale intermediate volume values queued behind slower COM calls.
+                while let Ok(next) = rx.try_recv() {
+                    if let ActionJob::SetVolume(newer) = next {
+                        scalar = newer;
+                    } else {
+                        pending_next = Some(next);
+                        break;
+                    }
+                }
                 if let Some(v) = &volume {
                     match v.set_scalar(scalar) {
                         Ok(()) => send_osd(
@@ -1233,7 +1344,16 @@ fn action_worker_loop(
                     }
                 }
             }
-            ActionJob::SetBrightness(pct) => {
+            ActionJob::SetBrightness(mut pct) => {
+                // Coalesce stale intermediate brightness values queued behind WMI latency.
+                while let Ok(next) = rx.try_recv() {
+                    if let ActionJob::SetBrightness(newer) = next {
+                        pct = newer;
+                    } else {
+                        pending_next = Some(next);
+                        break;
+                    }
+                }
                 if let Some(b) = &brightness {
                     match b.set_percent(pct) {
                         Ok(rb) => send_osd(
@@ -1285,18 +1405,8 @@ fn action_worker_loop(
                 match res {
                     ActionResult::Executed { action } => {
                         logger.info("action", &format!("Executed {action}"));
-                        let (lbl, col) = if action.starts_with("toggle_mic_mute(muted=true") {
-                            ("Mic Muted", 0x0026_26DC)
-                        } else if action.starts_with("toggle_mic_mute(muted=false") {
-                            ("Mic Live", 0x0081_B910)
-                        } else if action.starts_with("toggle_mute(muted=true") {
-                            ("Audio Muted", 0x0026_26DC)
-                        } else if action.starts_with("toggle_mute(muted=false") {
-                            ("Audio Unmuted", 0x00F8_BD38)
-                        } else {
-                            (action.as_str(), 0x00A6_B814)
-                        };
-                        send_osd(&cfg, lbl.to_string(), None, col);
+                        let (lbl, col) = friendly_action_osd_label(&action);
+                        send_osd(&cfg, lbl, None, col);
                     }
                     ActionResult::Skipped { reason } => {
                         logger.info("action", &format!("Skipped ({reason})"));

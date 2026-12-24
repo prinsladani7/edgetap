@@ -519,4 +519,24 @@ fn top_and_left_extra_edges_emit_stepped_scroll_tabs_and_seek() {
         _ => None,
     });
     assert_eq!(sstep, Some((EdgeStepKind::ScrollVertical, 2)));
+
+    // Reverse scroll back toward start emits negative notch cleanly without drift.
+    let back = engine.on_event(contact(1, 0.05, 0.55, ContactPhase::Move, 1, 500), s);
+    let bstep = back.iter().find_map(|c| match c {
+        GestureCommand::StepEdge { kind, steps, .. } => Some((*kind, *steps)),
+        _ => None,
+    });
+    assert_eq!(bstep, Some((EdgeStepKind::ScrollVertical, -2)));
+}
+
+#[cfg(windows)]
+#[test]
+fn hid_english_inch_and_invalid_units_decode_safely() {
+    use edgetap::input::ptp::{hid_physical_span_mm, normalize_logical};
+    // English Linear (0x13), exp -2 (0.01 inch), 400 -> 4.00 inches = 101.6 mm.
+    let mm = hid_physical_span_mm(0, 400, 0x13, 14).expect("valid inch span");
+    assert!((mm - 101.6).abs() < 0.05, "expected 101.6 mm, got {mm}");
+    assert_eq!(hid_physical_span_mm(100, 100, 0x11, 14), None);
+    assert_eq!(hid_physical_span_mm(0, 100, 0x00, 0), None);
+    assert_eq!(normalize_logical(50, 50, 50), None);
 }

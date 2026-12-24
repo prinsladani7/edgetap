@@ -775,6 +775,14 @@ impl EdgeTapConfig {
                 });
             }
         }
+        for app in &self.app.excluded_apps {
+            if app.trim().is_empty() || app.chars().any(|c| c.is_control()) {
+                issues.push(ValidationIssue {
+                    key: "app.excluded_apps".to_string(),
+                    message: format!("invalid executable name entry '{app}'"),
+                });
+            }
+        }
 
         // Validate every corner action
         for corner in Corner::ALL {

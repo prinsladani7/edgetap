@@ -25,11 +25,13 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | W-03 | Suspend/resume while gesture active | Manual: sleep laptop during touch (`WM_POWERBROADCAST` resets state) | **NOT VERIFIED** |
 | W-04 | Two app instances started | Live test: instance 2 exited with code `2` while instance 1 stayed alive | **PASS** |
 | W-05 | Exit while input active | Live teardown left `0` processes; `HKCU\...\Run\EdgeTap` untouched | **PASS** |
-| P-01 | Idle CPU / RAM measurement | Live 10s sample: `0%` CPU, `15.99 MB` WS, `2.72 MB` private bytes | **PASS (10s sample; 10-min run NOT VERIFIED)** |
-| P-02 | High-rate pointer / event flood | `edgetap.exe --benchmark`: 100,000 events in `1.65 ms` (16.5 ns/ev, 1,206 throttled emits) | **PASS** |
+| P-01 | Idle CPU / RAM measurement | Live 10s sample (`v0.7.0`, after `PBT_APMPOWERSTATUSCHANGE`): `0.0 ms` CPU, `0.35 MB` WS (trimmed), `1.83 MB` private bytes | **PASS (10s sample; 10-min run NOT VERIFIED)** |
+| P-02 | High-rate pointer / event flood | `edgetap.exe --benchmark` (`v0.7.0`): `100,000` events in `2.88 ms` (`28.8 ns/ev`, `1,206` throttled emits) | **PASS** |
+| S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
+| I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run:
+Additional automated checks run (`v0.7.0`):
 - `cargo fmt --check`: **PASS**
 - `cargo clippy --all-targets --all-features -- -D warnings`: **PASS**
-- `cargo test --locked`: **PASS** (`23 passed, 0 failed`)
-- `cargo build --release --locked --target x86_64-pc-windows-msvc`: **PASS**
+- `cargo test`: **PASS** (`29 passed, 0 failed`)
+- `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**

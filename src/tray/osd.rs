@@ -8,10 +8,11 @@ use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_LEFT, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION,
-    FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_SEMIBOLD, FillRect, HFONT, HGDIOBJ, InvalidateRect,
-    PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
+    EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_SEMIBOLD,
+    FillRect, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject,
+    SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
@@ -120,20 +121,24 @@ unsafe extern "system" fn osd_wnd_proc(
 
 fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT) {
     let d = st.dpi;
+    let pen_w = scale_dpi(2, d).max(1);
+    let half = (pen_w / 2).max(1);
+    let corner = scale_dpi(14, d);
     unsafe {
         let br_bg = CreateSolidBrush(COL_BG);
-        let pen_border = CreatePen(PS_SOLID, scale_dpi(1, d).max(1), st.msg.accent);
+        let pen_border = CreatePen(PS_SOLID, pen_w, st.msg.accent);
         FillRect(hdc, rc, br_bg);
         let old_b = SelectObject(hdc, HGDIOBJ(br_bg.0));
         let old_p = SelectObject(hdc, HGDIOBJ(pen_border.0));
+        // Inset slightly so rounded border never clips along bottom/right edges.
         let _ = RoundRect(
             hdc,
-            rc.left,
-            rc.top,
-            rc.right,
-            rc.bottom,
-            scale_dpi(12, d),
-            scale_dpi(12, d),
+            rc.left + half,
+            rc.top + half,
+            rc.right - half,
+            rc.bottom - half,
+            corner,
+            corner,
         );
 
         let old_f = SelectObject(hdc, HGDIOBJ(st.font.0));
@@ -153,7 +158,7 @@ fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT)
                 hdc,
                 &mut lbl_w,
                 &mut lbl_rc,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             let mut val_rc = RECT {
                 left: rc.right - scale_dpi(64, d),
@@ -207,7 +212,7 @@ fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT)
                 hdc,
                 &mut lbl_w,
                 &mut lbl_rc,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
 
@@ -266,8 +271,16 @@ pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
             }) else {
                 return;
             };
-            let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 236, LWA_ALPHA) };
+            let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 238, LWA_ALPHA) };
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(dpi);
+            // Clip window to true rounded pill region (eliminates dark square corners).
+            let rw = scale_dpi(236, dpi);
+            let rh = scale_dpi(54, dpi);
+            let rr = scale_dpi(14, dpi);
+            let rgn = unsafe { CreateRoundRectRgn(0, 0, rw + 1, rh + 1, rr, rr) };
+            if !rgn.is_invalid() {
+                unsafe { SetWindowRgn(hwnd, Some(rgn), true) };
+            }
             let font = make_osd_font(dpi);
             *guard = Some(OsdState {
                 hwnd,
