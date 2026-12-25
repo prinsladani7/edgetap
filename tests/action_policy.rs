@@ -90,6 +90,43 @@ fn formats_friendly_app_labels() {
     assert_eq!(friendly_app_label(r"D:\Apps\mytool.exe", &[]), "Mytool");
     assert_eq!(friendly_app_label(r"D:\Apps\MyEditor.exe", &[]), "MyEditor");
     assert_eq!(friendly_app_label("", &[]), "No app chosen");
+    assert_eq!(
+        friendly_app_label(
+            r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+            &[]
+        ),
+        "Spotify"
+    );
+    assert_eq!(
+        friendly_app_label(
+            r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+            &[]
+        ),
+        "Calculator"
+    );
+}
+
+#[test]
+fn validates_apps_folder_targets_safely() {
+    assert!(
+        validate_launch_target(
+            r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+            &[]
+        )
+        .is_ok()
+    );
+    assert!(validate_launch_target(r"shell:AppsFolder\Brave", &[]).is_ok());
+    assert!(
+        validate_launch_target(
+            r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe",
+            &[]
+        )
+        .is_err()
+    );
+    assert!(validate_launch_target(r"shell:AppsFolder\", &[]).is_err());
+    assert!(validate_launch_target(r"shell:AppsFolder\..\evil.exe", &[]).is_err());
+    assert!(validate_launch_target(r"shell:AppsFolder\foo.url", &[]).is_err());
+    assert!(validate_launch_target(r"shell:AppsFolder\bad&calc.exe", &[]).is_err());
 }
 
 #[cfg(windows)]

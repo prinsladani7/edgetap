@@ -23,7 +23,8 @@ use windows::core::PCWSTR;
 
 use crate::actions::volume::VolumeControl;
 use crate::config::{
-    ActionConfig, HotkeyPreset, normalized_url_schemes, validate_launch_target, validate_url_target,
+    APPS_FOLDER_PREFIX, ActionConfig, HotkeyPreset, normalized_url_schemes,
+    strip_apps_folder_prefix, validate_launch_target, validate_url_target,
 };
 use crate::events::ActionResult;
 
@@ -243,6 +244,33 @@ impl SafeActionExecutor {
             ActionConfig::LaunchApp { exe, args } => {
                 if let Err(reason) = validate_launch_target(exe, args) {
                     return ActionResult::Rejected { reason };
+                }
+                if let Some(app_id) = strip_apps_folder_prefix(exe) {
+                    let target_str = format!("{APPS_FOLDER_PREFIX}{}", app_id.trim());
+                    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+                    let target: Vec<u16> = target_str.encode_utf16().chain(Some(0)).collect();
+                    let h = unsafe {
+                        ShellExecuteW(
+                            None,
+                            PCWSTR(verb.as_ptr()),
+                            PCWSTR(target.as_ptr()),
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                            SW_SHOWNORMAL,
+                        )
+                    };
+                    return if h.0 as isize > 32 {
+                        ActionResult::Executed {
+                            action: format!("launch_app({target_str})"),
+                        }
+                    } else {
+                        ActionResult::Unavailable {
+                            reason: format!(
+                                "ShellExecuteW failed for '{target_str}' (code {})",
+                                h.0 as isize
+                            ),
+                        }
+                    };
                 }
                 let resolved = match resolve_executable_path(exe) {
                     Ok(p) => p,

@@ -930,7 +930,21 @@ impl EdgeTapConfig {
     }
 }
 
-/// Validate an executable path + argument array without allowing shell command strings.
+/// Prefix used for Windows Start Menu / Microsoft Store (MSIX/UWP) apps in `shell:AppsFolder`.
+pub const APPS_FOLDER_PREFIX: &str = "shell:AppsFolder\\";
+
+/// Extract the AppUserModelID if `exe` refers to a `shell:AppsFolder\<AppID>` target.
+pub fn strip_apps_folder_prefix(exe: &str) -> Option<&str> {
+    let trimmed = exe.trim();
+    let head = trimmed.get(..APPS_FOLDER_PREFIX.len())?;
+    if head.eq_ignore_ascii_case(APPS_FOLDER_PREFIX) {
+        Some(&trimmed[APPS_FOLDER_PREFIX.len()..])
+    } else {
+        None
+    }
+}
+
+/// Validate an executable path or `shell:AppsFolder\<AppID>` + argument array without allowing shell command strings.
 pub fn validate_launch_target(exe: &str, args: &[String]) -> Result<(), String> {
     let trimmed = exe.trim();
     if trimmed.is_empty() {
@@ -943,6 +957,47 @@ pub fn validate_launch_target(exe: &str, args: &[String]) -> Result<(), String> 
         return Err(
             "executable path must not contain shell command chaining characters".to_string(),
         );
+    }
+
+    if let Some(app_id) = strip_apps_folder_prefix(trimmed) {
+        let id = app_id.trim();
+        if id.is_empty() {
+            return Err("AppsFolder app ID cannot be empty".to_string());
+        }
+        if id.contains("..")
+            || id
+                .chars()
+                .any(|c| matches!(c, '"' | '\'' | '<' | '>' | '*' | '?'))
+        {
+            return Err("AppsFolder app ID contains disallowed characters".to_string());
+        }
+        let leaf = id
+            .rsplit(['\\', '!'])
+            .next()
+            .unwrap_or(id)
+            .trim_end_matches(['.', ' '])
+            .to_ascii_lowercase();
+        if FORBIDDEN_SHELL_EXES.contains(&leaf.as_str()) {
+            return Err(format!(
+                "direct shell/script host '{leaf}' is disallowed by EdgeTap action policy"
+            ));
+        }
+        for ext in [
+            ".bat", ".cmd", ".ps1", ".vbs", ".js", ".hta", ".jse", ".wsf", ".msc", ".url", ".txt",
+            ".html", ".htm", ".ini", ".chm", ".pdf",
+        ] {
+            if leaf.ends_with(ext) {
+                return Err(format!(
+                    "non-app target '{leaf}' ({ext}) is disallowed in AppsFolder launch policy"
+                ));
+            }
+        }
+        for (idx, arg) in args.iter().enumerate() {
+            if arg.contains('\0') {
+                return Err(format!("args[{idx}] contains a NUL byte"));
+            }
+        }
+        return Ok(());
     }
 
     // Strip trailing dots and spaces because Windows normalizes e.g. `cmd.exe.` -> `cmd.exe`.
@@ -1022,6 +1077,23 @@ pub fn friendly_app_label(exe: &str, known_apps: &[(String, String)]) -> String 
         .find(|(_, k_exe)| k_exe.eq_ignore_ascii_case(trimmed))
     {
         return name.clone();
+    }
+    if let Some(app_id) = strip_apps_folder_prefix(trimmed) {
+        let id = app_id.trim();
+        if let Some((pkg, entry)) = id.split_once('!') {
+            if !entry.eq_ignore_ascii_case("app") && !entry.is_empty() {
+                return entry.to_string();
+            }
+            let base = pkg.split('_').next().unwrap_or(pkg);
+            let seg = base.rsplit('.').next().unwrap_or(base);
+            let clean = seg.strip_prefix("Windows").unwrap_or(seg);
+            if !clean.is_empty() {
+                return clean.to_string();
+            }
+        }
+        if !id.contains('\\') && !id.is_empty() {
+            return id.rsplit('.').next().unwrap_or(id).to_string();
+        }
     }
     let file_name = Path::new(trimmed)
         .file_name()

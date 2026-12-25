@@ -30,8 +30,9 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.13.0`):
-- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`35/35`, including `normalizes_bare_domains_without_bypassing_scheme_allowlist` and `formats_friendly_app_labels`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_EXIT=0`, `DisplayVersion=0.13.0`, user `config.toml` SHA-256 unchanged), `FORBIDDEN_LABEL_COUNT=0`: **PASS**
-- Live **Corners** effortless app-picker QA (`qa_cfg2.toml`, 144 DPI): lazy Start Menu scan populated `61` apps in `360 ms` on first Corners visit; picked `Brave` (auto-committed to listbox row & saved `brave.exe` to TOML); typed `youtube.com` (auto-normalized to `https://youtube.com` & saved to TOML); 144-DPI visual inspection of `p0_home.png`, `p1_sliders.png`, `p2_corners_app.png`, `p2_corners_url.png` confirmed zero clipping or overlap: **PASS**
-- Physical finger hold-`Alt` + bottom-edge brightness slide and interactive `Other app...` file-picker dialog click-through: **NOT VERIFIED** (requires human input).
+Additional automated checks run (`v0.14.0`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`36/36`, including `validates_apps_folder_targets_safely`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_EXIT=0`, `DisplayVersion=0.14.0`, user `config.toml` SHA-256 unchanged): **PASS**
+- Live `shell:AppsFolder` QA (`qa_cfg.toml`, 144 DPI): enumerated `109` clean apps in `487 ms` lazily (`Spotify`, `Google Chrome`, `Brave`, `Microsoft Edge`, `Microsoft Store`, `Visual Studio Code`, plus built-ins); picked `Spotify` (`Open: Spotify`), saved `shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify` to TOML; visual inspection of `p2_corners_spotify.png`: **PASS**
+- Static audit confirming `send_osd` / `emit_osd` removed from `toggle_speaker_mute`, `toggle_mic_mute`, `TabSwitch`, `MediaSeek`, and `ActionResult::Executed` (Volume/Brightness slider bars retained): **PASS**
+- Physical finger double/triple tap launching Spotify via `ShellExecuteW("open", "shell:AppsFolder\\...")` and confirming zero popup OSD live: **NOT VERIFIED** (requires human touchpad input).

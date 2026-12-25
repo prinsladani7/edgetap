@@ -22,11 +22,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ,
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
-use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
+    SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
+    ShellLink,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW,
     DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetSystemMetrics,
@@ -43,9 +47,9 @@ use windows::core::{Interface, PCSTR, PCWSTR};
 
 use crate::app::{AppController, is_autostart_enabled, set_autostart_enabled, trim_working_set};
 use crate::config::{
-    ActionConfig, ActivationModifier, Axis, BUILT_IN_APPS, BrightnessBackendKind, Edge, EdgeAction,
-    EdgeTapConfig, HotkeyPreset, InputMode, PauseHotkey, friendly_app_label,
-    normalize_website_input,
+    APPS_FOLDER_PREFIX, ActionConfig, ActivationModifier, Axis, BUILT_IN_APPS,
+    BrightnessBackendKind, Edge, EdgeAction, EdgeTapConfig, HotkeyPreset, InputMode, PauseHotkey,
+    friendly_app_label, normalize_website_input,
 };
 use crate::events::{Corner, TapCount};
 
@@ -477,16 +481,15 @@ fn pick_executable(owner: HWND) -> Option<String> {
     }
 }
 
-const SKIP_SHORTCUT_SUBSTRINGS: [&str; 16] = [
+const SKIP_SHORTCUT_SUBSTRINGS: [&str; 15] = [
     "uninstall",
     "help",
     "readme",
     "manual",
+    "documentation",
+    "on the web",
     "website",
-    "setup",
     "updater",
-    "update",
-    "repair",
     "license",
     "release notes",
     "command prompt",
@@ -499,6 +502,97 @@ const SKIP_SHORTCUT_SUBSTRINGS: [&str; 16] = [
 fn is_ignored_shortcut_name(stem: &str) -> bool {
     let lower = stem.to_ascii_lowercase();
     SKIP_SHORTCUT_SUBSTRINGS.iter().any(|s| lower.contains(s))
+}
+
+const SKIP_NON_APP_EXTS: [&str; 16] = [
+    ".bat", ".cmd", ".ps1", ".vbs", ".js", ".hta", ".jse", ".wsf", ".msc", ".url", ".txt", ".html",
+    ".htm", ".ini", ".chm", ".pdf",
+];
+
+fn is_non_app_target(target: &str) -> bool {
+    let lower = target
+        .trim()
+        .trim_end_matches(['.', ' '])
+        .to_ascii_lowercase();
+    SKIP_NON_APP_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+fn pwstr_to_string_and_free(p: windows::core::PWSTR) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    let s = unsafe { p.to_string().ok() };
+    unsafe { CoTaskMemFree(Some(p.0.cast())) };
+    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Enumerate every app shown in the Windows 11 Start Menu via `shell:AppsFolder`
+/// (Microsoft Store/MSIX/UWP apps like Spotify & WhatsApp plus all Win32 desktop apps).
+fn scan_apps_folder(
+    out: &mut Vec<(String, String)>,
+    seen_names: &mut std::collections::BTreeSet<String>,
+    seen_exes: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    let Ok(folder): windows::core::Result<IShellItem> =
+        (unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) })
+    else {
+        return false;
+    };
+    let Ok(enum_items): windows::core::Result<IEnumShellItems> =
+        (unsafe { folder.BindToHandler(None, &BHID_EnumItems) })
+    else {
+        return false;
+    };
+    loop {
+        if out.len() >= 500 {
+            break;
+        }
+        let mut batch: [Option<IShellItem>; 1] = [None];
+        let mut fetched = 0u32;
+        if unsafe { enum_items.Next(&mut batch, Some(&mut fetched)) }.is_err() || fetched == 0 {
+            break;
+        }
+        let Some(item) = batch[0].take() else {
+            break;
+        };
+        let Some(name) = (unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY).ok() })
+            .and_then(pwstr_to_string_and_free)
+        else {
+            continue;
+        };
+        if is_ignored_shortcut_name(&name) {
+            continue;
+        }
+        let Some(app_id) = (unsafe { item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).ok() })
+            .and_then(pwstr_to_string_and_free)
+        else {
+            continue;
+        };
+        if is_non_app_target(&app_id) {
+            continue;
+        }
+        // Store real local .exe files directly; Store/MSIX/AppUserModelIDs use shell:AppsFolder\<AppID>.
+        let target = if !app_id.contains('!')
+            && app_id.to_ascii_lowercase().ends_with(".exe")
+            && std::path::Path::new(&app_id).is_file()
+        {
+            app_id
+        } else {
+            format!("{APPS_FOLDER_PREFIX}{app_id}")
+        };
+        if crate::config::validate_launch_target(&target, &[]).is_err() {
+            continue;
+        }
+        let name_key = name.to_ascii_lowercase();
+        let exe_key = target.to_ascii_lowercase();
+        if seen_names.contains(&name_key) || seen_exes.contains(&exe_key) {
+            continue;
+        }
+        seen_names.insert(name_key);
+        seen_exes.insert(exe_key);
+        out.push((name, target));
+    }
+    true
 }
 
 fn resolve_lnk_exe(path: &std::path::Path) -> Option<String> {
@@ -533,14 +627,14 @@ fn scan_shortcuts_dir(
     seen_names: &mut std::collections::BTreeSet<String>,
     seen_exes: &mut std::collections::BTreeSet<String>,
 ) {
-    if depth > 3 || out.len() >= 200 {
+    if depth > 3 || out.len() >= 500 {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if out.len() >= 200 {
+        if out.len() >= 500 {
             return;
         }
         let path = entry.path();
@@ -586,7 +680,7 @@ fn scan_shortcuts_dir(
     }
 }
 
-/// Lazily enumerate friendly Start Menu apps (built-ins pinned first, max 200 scanned).
+/// Lazily enumerate friendly Windows apps (built-ins pinned first, `shell:AppsFolder` for Store/MSIX/Win32).
 fn discover_installed_apps() -> Vec<(String, String)> {
     let mut apps: Vec<(String, String)> = BUILT_IN_APPS
         .iter()
@@ -599,20 +693,23 @@ fn discover_installed_apps() -> Vec<(String, String)> {
 
     let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     let mut scanned = Vec::new();
-    for env_key in ["APPDATA", "ProgramData"] {
-        if let Some(root) = std::env::var_os(env_key) {
-            let start_menu = std::path::PathBuf::from(root)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs");
-            scan_shortcuts_dir(
-                &start_menu,
-                0,
-                &mut scanned,
-                &mut seen_names,
-                &mut seen_exes,
-            );
+    let got_apps_folder = scan_apps_folder(&mut scanned, &mut seen_names, &mut seen_exes);
+    if !got_apps_folder || scanned.is_empty() {
+        for env_key in ["APPDATA", "ProgramData"] {
+            if let Some(root) = std::env::var_os(env_key) {
+                let start_menu = std::path::PathBuf::from(root)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs");
+                scan_shortcuts_dir(
+                    &start_menu,
+                    0,
+                    &mut scanned,
+                    &mut seen_names,
+                    &mut seen_exes,
+                );
+            }
         }
     }
     if com_hr.is_ok() {

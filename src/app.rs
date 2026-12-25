@@ -758,18 +758,7 @@ impl AppController {
             .volume
             .as_ref()
             .ok_or_else(|| "Audio backend unavailable".to_string())?;
-        let muted = vol.toggle_mute().map_err(|e| e.to_string())?;
-        self.emit_osd(OsdEvent {
-            label: if muted {
-                "Speaker Muted"
-            } else {
-                "Speaker Unmuted"
-            }
-            .to_string(),
-            percent: None,
-            accent_rgb: if muted { 0x0026_26DC } else { 0x00F8_BD38 },
-        });
-        Ok(muted)
+        vol.toggle_mute().map_err(|e| e.to_string())
     }
 
     pub fn toggle_mic_mute(&self) -> Result<bool, String> {
@@ -777,13 +766,7 @@ impl AppController {
             .volume
             .as_ref()
             .ok_or_else(|| "Audio backend unavailable".to_string())?;
-        let muted = vol.toggle_mic_mute().map_err(|e| e.to_string())?;
-        self.emit_osd(OsdEvent {
-            label: if muted { "Mic Muted" } else { "Mic Live" }.to_string(),
-            percent: None,
-            accent_rgb: if muted { 0x0026_26DC } else { 0x0081_B910 },
-        });
-        Ok(muted)
+        vol.toggle_mic_mute().map_err(|e| e.to_string())
     }
 
     pub fn log_warn(&self, component: &str, msg: &str) {
@@ -1222,59 +1205,6 @@ fn dispatch_commands(
     }
 }
 
-fn friendly_action_osd_label(action: &str) -> (String, u32) {
-    if action.starts_with("toggle_mic_mute(muted=true") {
-        ("Mic Muted".to_string(), 0x0026_26DC)
-    } else if action.starts_with("toggle_mic_mute(muted=false") {
-        ("Mic Live".to_string(), 0x0081_B910)
-    } else if action.starts_with("toggle_mute(muted=true") {
-        ("Speaker Muted".to_string(), 0x0026_26DC)
-    } else if action.starts_with("toggle_mute(muted=false") {
-        ("Speaker Unmuted".to_string(), 0x00F8_BD38)
-    } else if action == "media_play_pause" {
-        ("Play / Pause".to_string(), 0x00A6_B814)
-    } else if action == "lock_screen" {
-        ("PC Locked".to_string(), 0x00A6_B814)
-    } else if let Some(rest) = action.strip_prefix("run_hotkey(") {
-        let key = rest.trim_end_matches(')');
-        let label = match key {
-            "Win+Shift+S" => "Screenshot",
-            "Ctrl+Shift+Esc" => "Task Manager",
-            "Win+D" => "Show Desktop",
-            "Win+E" => "File Explorer",
-            "Win+Tab" => "Task View",
-            "Win+V" => "Clipboard",
-            "Win+." => "Emoji Picker",
-            "Ctrl+Shift+Tab" => "Prev Tab",
-            "Ctrl+Tab" => "Next Tab",
-            "Ctrl+W" => "Close Tab",
-            "Ctrl+Shift+T" => "Reopen Tab",
-            "Ctrl+Win+Left" => "Prev Desktop",
-            "Ctrl+Win+Right" => "Next Desktop",
-            "Ctrl+Plus" => "Zoom In",
-            "Ctrl+Minus" => "Zoom Out",
-            "VolumeMute" => "Mute Toggle",
-            "MediaPlayPause" => "Play / Pause",
-            "MediaNext" => "Next Track",
-            "MediaPrev" => "Prev Track",
-            "MediaStop" => "Stop Media",
-            other => other,
-        };
-        (label.to_string(), 0x00A6_B814)
-    } else if let Some(rest) = action.strip_prefix("launch_app(") {
-        let path_str = rest.trim_end_matches(')');
-        let stem = Path::new(path_str)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("App");
-        (format!("Opened {stem}"), 0x00A6_B814)
-    } else if action.starts_with("open_url(") {
-        ("Opened Link".to_string(), 0x00A6_B814)
-    } else {
-        (action.to_string(), 0x00A6_B814)
-    }
-}
-
 /// Trigger Windows 11's real built-in bottom-center Brightness slider bar via ImmersiveShell COM.
 /// Verified returning `S_OK` on Windows 11 Pro Build 26320; returns `false` on unsupported builds so
 /// callers fall back cleanly to EdgeTap's own slider pill.
@@ -1492,29 +1422,10 @@ fn action_worker_loop(
                     let _ = send_scroll_notches(false, steps);
                 }
                 EdgeStepKind::TabSwitch => {
-                    if send_tab_switch(steps) {
-                        send_osd(
-                            &cfg,
-                            if steps > 0 { "Next Tab" } else { "Prev Tab" }.to_string(),
-                            None,
-                            0x00F1_6663, // indigo #6366F1
-                        );
-                    }
+                    let _ = send_tab_switch(steps);
                 }
                 EdgeStepKind::MediaSeek => {
-                    if send_media_seek(steps) {
-                        send_osd(
-                            &cfg,
-                            if steps > 0 {
-                                "Seek Forward"
-                            } else {
-                                "Seek Back"
-                            }
-                            .to_string(),
-                            None,
-                            0x005E_3FF4, // rose #F43F5E
-                        );
-                    }
+                    let _ = send_media_seek(steps);
                 }
             },
             ActionJob::CornerTap { corner, tap_count } => {
@@ -1523,8 +1434,6 @@ fn action_worker_loop(
                 match res {
                     ActionResult::Executed { action } => {
                         logger.info("action", &format!("Executed {action}"));
-                        let (lbl, col) = friendly_action_osd_label(&action);
-                        send_osd(&cfg, lbl, None, col);
                     }
                     ActionResult::Skipped { reason } => {
                         logger.info("action", &format!("Skipped ({reason})"));
