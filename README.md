@@ -25,13 +25,12 @@ Right-click the **EdgeTap** tray icon to:
 - View the **exact active input mode** and backend availability (`Touchpad mode available (RawInput PTP)` vs `Touchpad scoped mode (WM_POINTER)` vs `Screen-edge fallback active (display edges)` vs `Disabled`)
 - Toggle **Enabled**, **Pause Gestures**, **Speaker Mute**, or **Microphone Mute** (with instant OSD cue)
 - Switch **Input Mode**
-- Open the sleek **6-page native Win32 EdgeTap App Window** (`900×640` minimum, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Common Controls v6, Per-Monitor DPI V2, dark slate header/sidebar + teal accent, rounded cards) — also opens automatically on interactive launch, and clicking the shortcut a second time focuses the existing window!
-  - **Overview:** live 4-edge Touchpad Zone Map, hardware/backend status card, quick Test Vol/Bri/Diagnostics buttons, and live Enable/Pause/Startup/OSD/Notifications toggles.
-  - **Edges & Sliders:** full Volume & Brightness controls (enable, edge, axis, invert, `%/pad`, min/max %, rate Hz, backend, optional DXVA2 probe) plus optional Left/Top Extra Edges (7 actions, invert, `step_ratio %`).
-  - **Zones & Preview:** large live Touchpad Zone Map with separate Left, Top, Right, Bottom, Corner Width, and Corner Height ratios.
-  - **Corner Actions:** aligned table of all 8 corner tap slots with Action Type editor (None, Speaker Mute, Mic Mute, Play/Pause, Lock PC, all 21 hotkey presets, custom Launch App with lazy `Browse...` picker & args, custom Open URL) plus `Test Action`.
-  - **Detection & Rules:** Input Mode, Global Pause Hotkey, **Activation Key (`Hold Alt` / `Hold Ctrl` / `Hold Shift` / `None`)**, **Windows system slider bar toggle**, auto screen-edge fallback, fullscreen auto-pause, deadzone, tap max ms, tap gap ms, drift %, debounce ms, exact tap count, multi-finger cancel, palm rejection, multiline `excluded_apps`, and extra `allowed_url_schemes`.
-  - **System & Tools:** full device summary, Diagnostics, DXVA2 probe, Edit TOML, Open Folder, Reset with confirmation, Exit EdgeTap, **Uninstall EdgeTap...** (full automatic reset + file removal), and Quick Guide.
+- Open the **minimal, plain-English 5-page native Win32 EdgeTap App Window** (`900×640` minimum, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Common Controls v6, Per-Monitor DPI V2, dark slate header/sidebar + teal accent, rounded cards) — also opens automatically on interactive launch, and clicking the shortcut a second time focuses the existing window!
+  - **Home:** friendly live Touchpad Map, simple On/Off & Pause toggles, **Trigger key** selector (`Hold Alt` / `Hold Ctrl` / `Hold Shift` / `No key needed`), **Windows slider bar (Vol / Bri)** toggle, **Start with Windows**, `Test Sound` / `Test Brightness`, and a **3-step How to Use** guide — zero jargon.
+  - **Sliders:** plain-English Volume & Brightness sliders (turn on, edge, direction, flip, speed %, min/max %) plus optional Left/Top extra edges (Scroll, Tabs, Seek, Volume, Brightness).
+  - **Corners:** aligned list of all 8 corner tap shortcuts with friendly labels (`Mute / Unmute Sound`, `Lock Computer`, `Open an App`, `Open a Website`, 21 shortcuts), **`Try It`**, **`Choose...`**, and **`Save Slot`**.
+  - **Zones:** large live Touchpad Map with simple Left, Top, Right, Bottom, Corner width, and Corner height percentage boxes.
+  - **Advanced:** all power-user options tucked cleanly away — Input Mode, Global Pause Key, Brightness backend & Hz rates, DXVA2 probe, fullscreen pause, auto fallback, Deadzone/Tap/Gap/Drift/Debounce/Palm rejection, ignored apps, extra link types, Diagnostics, Config file/folder, **Reset All**, **Quit**, and **Uninstall...**.
 - Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
 - **Run Diagnostics** (exports privacy-safe report markdown)
 - Toggle **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap`, opt-in only)
@@ -52,7 +51,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
 5. To uninstall (from **System & Tools > Uninstall EdgeTap...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.10.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.11.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 

@@ -304,26 +304,31 @@ fn show_context_menu(snap: &PopupSnap) -> usize {
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return 0;
     };
-    let status = snap.controller.input_status();
     let enabled = snap.controller.is_enabled();
     let paused = snap.controller.is_paused();
     let cfg = snap.controller.config();
 
-    let open_lbl = wide("Open EdgeTap App...");
+    let open_lbl = wide("Open EdgeTap");
     let _ = unsafe { AppendMenuW(menu, MF_STRING, CMD_OPEN_APP, PCWSTR(open_lbl.as_ptr())) };
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
 
-    let hdr = wide(&format!("Mode: {}", status.label));
+    let hdr = wide(if paused {
+        "Status: Paused"
+    } else if !enabled {
+        "Status: Off"
+    } else {
+        "Status: On"
+    });
     let _ = unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(hdr.as_ptr())) };
     let feat = wide(&format!(
-        "Vol: {}  |  Bright: {}",
+        "Sound: {}  |  Brightness: {}",
         snap.controller.audio_menu_status(),
         snap.controller.brightness_menu_status()
     ));
     let _ = unsafe { AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(feat.as_ptr())) };
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
 
-    let en_txt = wide("Enabled");
+    let en_txt = wide("Turn EdgeTap On");
     let _ = unsafe {
         AppendMenuW(
             menu,
@@ -332,7 +337,7 @@ fn show_context_menu(snap: &PopupSnap) -> usize {
             PCWSTR(en_txt.as_ptr()),
         )
     };
-    let pa_txt = wide("Pause Gestures");
+    let pa_txt = wide("Pause for Now");
     let _ = unsafe {
         AppendMenuW(
             menu,
@@ -341,7 +346,7 @@ fn show_context_menu(snap: &PopupSnap) -> usize {
             PCWSTR(pa_txt.as_ptr()),
         )
     };
-    let spk_txt = wide("Toggle Speaker Mute");
+    let spk_txt = wide("Mute / Unmute Sound");
     let _ = unsafe {
         AppendMenuW(
             menu,
@@ -350,7 +355,7 @@ fn show_context_menu(snap: &PopupSnap) -> usize {
             PCWSTR(spk_txt.as_ptr()),
         )
     };
-    let mic_txt = wide("Toggle Microphone Mute");
+    let mic_txt = wide("Mute / Unmute Microphone");
     let _ = unsafe {
         AppendMenuW(
             menu,
@@ -434,7 +439,7 @@ fn show_context_menu(snap: &PopupSnap) -> usize {
     };
 
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    let exit_lbl = wide("Exit");
+    let exit_lbl = wide("Quit EdgeTap");
     let _ = unsafe { AppendMenuW(menu, MF_STRING, CMD_EXIT, PCWSTR(exit_lbl.as_ptr())) };
 
     let mut pt = POINT::default();

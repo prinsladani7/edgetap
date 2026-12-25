@@ -1,14 +1,12 @@
-//! Sleek 6-page Native Win32/GDI Windows 11 App Interface for EdgeTap (`900 x 640`, PerMonitorV2).
+//! Minimal, friendly 5-page native Win32/GDI interface for EdgeTap (`900 x 640`, PerMonitorV2).
 //!
-//! Covers 100% of `EdgeTapConfig` fields with zero WebView/Electron/Tauri bloat:
-//! - Page 0: Overview (live zone map, status readout, quick runtime & startup toggles)
-//! - Page 1: Edges & Sliders (all Volume, Brightness, Left/Top Extra Edge & step settings)
-//! - Page 2: Zones & Preview (large live zone map + separate Left/Top/Right/Bottom/Corner W×H)
-//! - Page 3: Corner Actions (all 8 slots, 21 hotkey presets, custom app picker + args, URL + Test)
-//! - Page 4: Detection & Rules (Input mode, pause hotkey, recognition tuning, exclusions, URL schemes)
-//! - Page 5: System & Tools (diagnostics, DXVA2 probe, TOML/folder, reset confirm, exit, guide)
-//!
-//! Strictly avoids holding `RefCell` borrows across any Win32 call that can re-enter `WndProc`.
+//! Designed so non-technical users understand EdgeTap in seconds while preserving 100% of
+//! `EdgeTapConfig` fields under `Advanced`:
+//! - Page 0: Home (visual touchpad map, simple ON/OFF & Hold-Key controls, 3-step guide)
+//! - Page 1: Sliders (Volume, Brightness, and optional Left/Top edges in plain English)
+//! - Page 2: Corners (all 8 corner tap shortcuts with Try It, Choose App, and Save Slot)
+//! - Page 3: Zones (large live preview + adjustable edge and corner sizes)
+//! - Page 4: Advanced (input mode, timing/sensitivity, exclusions, diagnostics, reset, uninstall)
 
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
@@ -46,78 +44,67 @@ use crate::config::{
 };
 use crate::events::{Corner, TapCount};
 
-// Palette (COLORREF = 0x00BBGGRR)
+// Calm, minimal palette (COLORREF = 0x00BBGGRR)
 const COL_HEADER_BG: COLORREF = COLORREF(0x002A_170F); // #0F172A deep slate
 const COL_SIDEBAR_BG: COLORREF = COLORREF(0x0031_1D13); // #131D31 sidebar slate
-const COL_SIDEBAR_ACTIVE: COLORREF = COLORREF(0x003B_291E); // #1E293B active tab
-const COL_SIDEBAR_HOVER: COLORREF = COLORREF(0x0038_2419); // #192438 hover tab
-const COL_SIDEBAR_MUTED: COLORREF = COLORREF(0x00B8_A394); // #94A3B8 nav inactive
+const COL_SIDEBAR_ACTIVE: COLORREF = COLORREF(0x003B_291E); // #1E293B active item
+const COL_SIDEBAR_HOVER: COLORREF = COLORREF(0x0038_2419); // #192438 hover item
+const COL_SIDEBAR_MUTED: COLORREF = COLORREF(0x00B8_A394); // #94A3B8 inactive nav
 const COL_ACCENT_TEAL: COLORREF = COLORREF(0x00A6_B814); // #14B8A6 teal
 const COL_CANVAS_BG: COLORREF = COLORREF(0x00FC_FAF8); // #F8FAFC canvas
 const COL_CARD_BG: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF card
-const COL_CARD_BORDER: COLORREF = COLORREF(0x00F0_E8E2); // #E2E8F0 hairline
+const COL_CARD_BORDER: COLORREF = COLORREF(0x00F0_E8E2); // #E2E8F0 border
 const COL_FOOTER_BG: COLORREF = COLORREF(0x00F9_F5F1); // #F1F5F9 footer
-const COL_FOOTER_BORDER: COLORREF = COLORREF(0x00E1_D5CB); // #CBD5E1 footer border
+const COL_FOOTER_BORDER: COLORREF = COLORREF(0x00E1_D5CB); // #CBD5E1 divider
 const COL_TEXT_DARK: COLORREF = COLORREF(0x002A_170F); // #0F172A
 const COL_TEXT_MUTED: COLORREF = COLORREF(0x008B_7464); // #64748B
 const COL_TEXT_LIGHT: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
 const COL_TEXT_TEAL_LIGHT: COLORREF = COLORREF(0x00D4_EA5E); // #5EEAD4
-const COL_STATUS_OK: COLORREF = COLORREF(0x0057_7A04); // #047A57 emerald
-const COL_STATUS_WARN: COLORREF = COLORREF(0x000B_9EF5); // #F59E0B amber
-const COL_STATUS_ERR: COLORREF = COLORREF(0x0026_26DC); // #DC2626 crimson
+const COL_STATUS_OK: COLORREF = COLORREF(0x0057_7A04); // #047A57
+const COL_STATUS_WARN: COLORREF = COLORREF(0x000B_9EF5); // #F59E0B
+const COL_STATUS_ERR: COLORREF = COLORREF(0x0026_26DC); // #DC2626
 const COL_PAD_BG: COLORREF = COLORREF(0x003B_291E); // #1E293B touchpad surface
 const COL_VOL_FILL: COLORREF = COLORREF(0x00F8_BD38); // #38BDF8 cyan volume strip
 const COL_BRI_FILL: COLORREF = COLORREF(0x000B_9EF5); // #F59E0B amber brightness strip
-const COL_SCROLL_FILL: COLORREF = COLORREF(0x00F6_5C8B); // #8B5CF6 violet scroll strip
-const COL_TAB_FILL: COLORREF = COLORREF(0x00F1_6663); // #6366F1 indigo tab switch strip
-const COL_SEEK_FILL: COLORREF = COLORREF(0x005E_3FF4); // #F43F5E rose media seek strip
-const COL_CORNER_FILL: COLORREF = COLORREF(0x0081_B910); // #10B981 mint corner zones
-const COL_DISABLED_STRIP: COLORREF = COLORREF(0x0069_5547); // muted slate
+const COL_SCROLL_FILL: COLORREF = COLORREF(0x00F6_5C8B); // #8B5CF6 violet scroll
+const COL_TAB_FILL: COLORREF = COLORREF(0x00F1_6663); // #6366F1 indigo tabs
+const COL_SEEK_FILL: COLORREF = COLORREF(0x005E_3FF4); // #F43F5E rose seek
+const COL_CORNER_FILL: COLORREF = COLORREF(0x0081_B910); // #10B981 mint corners
+const COL_DISABLED_STRIP: COLORREF = COLORREF(0x0069_5547);
 
-const PAGE_COUNT: usize = 6;
-const NAV_LABELS: [&str; PAGE_COUNT] = [
-    "Overview",
-    "Edges & Sliders",
-    "Zones & Preview",
-    "Corner Actions",
-    "Detection & Rules",
-    "System & Tools",
-];
+const PAGE_COUNT: usize = 5;
+const NAV_LABELS: [&str; PAGE_COUNT] = ["Home", "Sliders", "Corners", "Zones", "Advanced"];
 const PAGE_TITLES: [(&str, &str); PAGE_COUNT] = [
     (
-        "Overview",
-        "Live touchpad layout, hardware status, and everyday toggles.",
+        "Home",
+        "Quick controls and a simple guide to your touchpad.",
     ),
     (
-        "Edges & Sliders",
-        "Customize volume, brightness, left & top edges, direction, ranges, and update rates.",
+        "Sliders",
+        "Pick which touchpad edges control sound, brightness, and scrolling.",
     ),
     (
-        "Zones & Preview",
-        "Adjust every edge strip and corner width/height independently with real-time preview.",
+        "Corners",
+        "Choose what happens when you double-tap or triple-tap a corner.",
     ),
     (
-        "Corner Actions",
-        "Configure all 8 corner tap slots with built-in presets, custom apps, or URLs.",
+        "Zones",
+        "Adjust how wide the edge strips and corner areas feel.",
     ),
     (
-        "Detection & Rules",
-        "Tune input adapter mode, pause hotkey, palm rejection, tap timing, and exclusions.",
-    ),
-    (
-        "System & Tools",
-        "Hardware summary, diagnostics export, configuration files, and maintenance.",
+        "Advanced",
+        "Extra options, timing tweaks, diagnostics, reset, and uninstall.",
     ),
 ];
 
 const WIN_W: i32 = 900;
 const WIN_H: i32 = 640;
 const HDR_H: i32 = 66;
-const SIDEBAR_W: i32 = 196;
+const SIDEBAR_W: i32 = 180;
 const FOOTER_Y: i32 = 584;
-const NAV_Y0: i32 = 82;
+const NAV_Y0: i32 = 84;
 const NAV_H: i32 = 42;
-const NAV_GAP: i32 = 2;
+const NAV_GAP: i32 = 4;
 
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_SETCURSEL: u32 = 0x014E;
@@ -176,42 +163,36 @@ const ID_CMB_ACT_TYPE: usize = 3041;
 const ID_BTN_BROWSE_APP: usize = 3042;
 const ID_BTN_APPLY_SLOT: usize = 3043;
 const ID_BTN_TEST_SLOT: usize = 3044;
-// Public programmatic nav/tab switch hook (WM_APP + 50 + page) for keyboard/test automation.
 const WM_SELECT_PAGE: u32 = 0x8000 + 50;
 
-const EDGE_LABELS: [&str; 4] = ["Right", "Bottom", "Left", "Top"];
-const AXIS_LABELS: [&str; 2] = ["Vertical", "Horizontal"];
+const EDGE_LABELS: [&str; 4] = ["Right edge", "Bottom edge", "Left edge", "Top edge"];
+const AXIS_LABELS: [&str; 2] = ["Up / Down", "Left / Right"];
 const EDGE_ACTION_LABELS: [&str; 7] = [
-    "Disabled",
+    "Off",
     "Volume",
     "Brightness",
-    "Scroll (Vertical)",
-    "Scroll (Horizontal)",
+    "Scroll Up / Down",
+    "Scroll Left / Right",
     "Switch Tabs",
-    "Media Seek",
+    "Seek Video",
 ];
 const ACT_TYPE_LABELS: [&str; 8] = [
-    "None",
-    "Toggle Speaker Mute",
-    "Toggle Microphone Mute",
-    "Media Play / Pause",
-    "Lock PC (Windows Lock)",
-    "Run Hotkey Preset",
-    "Launch Application (exe + args)",
-    "Open URL",
+    "Do nothing",
+    "Mute / Unmute Sound",
+    "Mute / Unmute Mic",
+    "Play / Pause Media",
+    "Lock Computer",
+    "Keyboard Shortcut",
+    "Open an App",
+    "Open a Website",
 ];
+const ACTIVATION_MOD_LABELS: [&str; 4] = ["Hold Alt", "Hold Ctrl", "Hold Shift", "No key needed"];
 const PAUSE_HOTKEY_LABELS: [&str; 3] = ["None", "Ctrl+Alt+P", "Ctrl+Alt+Shift+E"];
-const ACTIVATION_MOD_LABELS: [&str; 4] = [
-    "Hold Alt (Recommended)",
-    "Hold Ctrl",
-    "Hold Shift",
-    "None (Always Active)",
-];
 const INPUT_MODE_LABELS: [&str; 5] = [
-    "PTP Preferred (Physical Touchpad Surface)",
-    "PTP RawInput Only (HID 0x0D/0x05)",
-    "PTP WM_POINTER Only (window-scoped)",
-    "Screen-Edge Fallback (display edges only)",
+    "Touchpad (Auto — Best)",
+    "Touchpad RawInput only",
+    "Touchpad WM_POINTER (window)",
+    "Screen edges (mouse fallback)",
     "Disabled",
 ];
 
@@ -259,10 +240,7 @@ fn idx_to_edge(i: usize) -> Edge {
     }
 }
 fn axis_to_idx(a: Axis) -> usize {
-    match a {
-        Axis::Vertical => 0,
-        Axis::Horizontal => 1,
-    }
+    usize::from(a == Axis::Horizontal)
 }
 fn idx_to_axis(i: usize) -> Axis {
     if i == 1 {
@@ -305,48 +283,52 @@ fn edge_action_color(a: EdgeAction) -> COLORREF {
 }
 fn hotkey_label(p: HotkeyPreset) -> &'static str {
     match p {
-        HotkeyPreset::WinShiftS => "Win+Shift+S  (Screenshot Snip)",
-        HotkeyPreset::CtrlShiftEsc => "Ctrl+Shift+Esc  (Task Manager)",
-        HotkeyPreset::WinD => "Win+D  (Show Desktop)",
-        HotkeyPreset::WinE => "Win+E  (File Explorer)",
-        HotkeyPreset::AltTab => "Alt+Tab  (Switch Window)",
-        HotkeyPreset::VolumeMute => "VolumeMute  (Media Key)",
-        HotkeyPreset::MediaPlayPause => "MediaPlayPause  (Media Key)",
-        HotkeyPreset::MediaNext => "MediaNext  (Next Track)",
-        HotkeyPreset::MediaPrev => "MediaPrev  (Previous Track)",
-        HotkeyPreset::MediaStop => "MediaStop  (Stop Media)",
-        HotkeyPreset::TaskView => "Win+Tab  (Task View)",
-        HotkeyPreset::ClipboardHistory => "Win+V  (Clipboard History)",
-        HotkeyPreset::EmojiPicker => "Win+.  (Emoji Picker)",
-        HotkeyPreset::PrevTab => "Ctrl+Shift+Tab  (Previous Tab)",
-        HotkeyPreset::NextTab => "Ctrl+Tab  (Next Tab)",
-        HotkeyPreset::CloseTab => "Ctrl+W  (Close Tab)",
-        HotkeyPreset::ReopenTab => "Ctrl+Shift+T  (Reopen Tab)",
-        HotkeyPreset::PrevDesktop => "Ctrl+Win+Left  (Prev Desktop)",
-        HotkeyPreset::NextDesktop => "Ctrl+Win+Right  (Next Desktop)",
-        HotkeyPreset::ZoomIn => "Ctrl+Plus  (Zoom In)",
-        HotkeyPreset::ZoomOut => "Ctrl+Minus  (Zoom Out)",
+        HotkeyPreset::WinShiftS => "Take Screenshot  (Win+Shift+S)",
+        HotkeyPreset::CtrlShiftEsc => "Task Manager  (Ctrl+Shift+Esc)",
+        HotkeyPreset::WinD => "Show Desktop  (Win+D)",
+        HotkeyPreset::WinE => "File Explorer  (Win+E)",
+        HotkeyPreset::AltTab => "Switch Window  (Alt+Tab)",
+        HotkeyPreset::VolumeMute => "Mute Sound Key",
+        HotkeyPreset::MediaPlayPause => "Play / Pause Key",
+        HotkeyPreset::MediaNext => "Next Song Key",
+        HotkeyPreset::MediaPrev => "Previous Song Key",
+        HotkeyPreset::MediaStop => "Stop Media Key",
+        HotkeyPreset::TaskView => "Task View  (Win+Tab)",
+        HotkeyPreset::ClipboardHistory => "Clipboard History  (Win+V)",
+        HotkeyPreset::EmojiPicker => "Emoji Picker  (Win+.)",
+        HotkeyPreset::PrevTab => "Previous Tab  (Ctrl+Shift+Tab)",
+        HotkeyPreset::NextTab => "Next Tab  (Ctrl+Tab)",
+        HotkeyPreset::CloseTab => "Close Tab  (Ctrl+W)",
+        HotkeyPreset::ReopenTab => "Reopen Tab  (Ctrl+Shift+T)",
+        HotkeyPreset::PrevDesktop => "Previous Desktop  (Ctrl+Win+Left)",
+        HotkeyPreset::NextDesktop => "Next Desktop  (Ctrl+Win+Right)",
+        HotkeyPreset::ZoomIn => "Zoom In  (Ctrl+Plus)",
+        HotkeyPreset::ZoomOut => "Zoom Out  (Ctrl+Minus)",
+    }
+}
+
+fn friendly_mode_hint(m: ActivationModifier) -> &'static str {
+    match m {
+        ActivationModifier::Alt => "Hold Alt + slide or tap your touchpad",
+        ActivationModifier::Ctrl => "Hold Ctrl + slide or tap your touchpad",
+        ActivationModifier::Shift => "Hold Shift + slide or tap your touchpad",
+        ActivationModifier::None => "Slide or tap anytime (no key needed)",
     }
 }
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
-
 fn draw_w(s: &str) -> Vec<u16> {
-    // DrawTextW takes explicit slice length; omit trailing NUL so DT_CENTER is pixel-exact.
     s.encode_utf16().collect()
 }
-
 fn scale_dpi(px: i32, dpi: u32) -> i32 {
     ((px as i64 * dpi as i64) + 48) as i32 / 96
 }
-
 fn class_name() -> &'static [u16] {
     static N: OnceLock<Vec<u16>> = OnceLock::new();
     N.get_or_init(|| "EdgeTapAppWindowV8\0".encode_utf16().collect())
 }
-
 fn create_font_s(height_96: i32, dpi: u32, weight: i32) -> HFONT {
     let face = wide("Segoe UI");
     unsafe {
@@ -368,7 +350,6 @@ fn create_font_s(height_96: i32, dpi: u32, weight: i32) -> HFONT {
         )
     }
 }
-
 fn enable_dark_caption(hwnd: HWND) {
     let dark: i32 = 1;
     let _ = unsafe {
@@ -380,7 +361,6 @@ fn enable_dark_caption(hwnd: HWND) {
         )
     };
 }
-
 fn calc_win_size(cw_96: i32, ch_96: i32, style: WINDOW_STYLE, dpi: u32) -> (i32, i32) {
     let mut rc = RECT {
         left: 0,
@@ -394,7 +374,6 @@ fn calc_win_size(cw_96: i32, ch_96: i32, style: WINDOW_STYLE, dpi: u32) -> (i32,
         (scale_dpi(cw_96 + 16, dpi), scale_dpi(ch_96 + 39, dpi))
     }
 }
-
 fn open_with_shell(target: &str) -> Result<(), String> {
     let verb = wide("open");
     let path = wide(target);
@@ -412,13 +391,13 @@ fn open_with_shell(target: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "Could not open '{}' (ShellExecuteW code {}).",
+            "Could not open '{}' (code {}).",
             target, h.0 as isize
         ))
     }
 }
 
-/// Lazy `comdlg32.dll` `GetOpenFileNameW` file picker so `comdlg32.dll` stays unloaded while idle.
+/// Lazy `comdlg32.dll` `GetOpenFileNameW` file picker (with `OFN_NOCHANGEDIR`).
 fn pick_executable(owner: HWND) -> Option<String> {
     #[repr(C)]
     struct OpenFileNameW {
@@ -453,11 +432,10 @@ fn pick_executable(owner: HWND) -> Option<String> {
     let proc = unsafe { GetProcAddress(hmod, PCSTR(c"GetOpenFileNameW".as_ptr().cast())) }?;
     let get_open: GetOpenFileNameWFn = unsafe { std::mem::transmute(proc) };
 
-    // Double-NUL terminated filter string.
-    let filter: Vec<u16> = "Executables (*.exe)\0*.exe\0All Files (*.*)\0*.*\0\0"
+    let filter: Vec<u16> = "Apps (*.exe)\0*.exe\0All Files (*.*)\0*.*\0\0"
         .encode_utf16()
         .collect();
-    let title = wide("Choose application executable");
+    let title = wide("Choose an app to open");
     let mut file_buf = vec![0u16; 1024];
     let mut ofn = OpenFileNameW {
         l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
@@ -473,7 +451,7 @@ fn pick_executable(owner: HWND) -> Option<String> {
         n_max_file_title: 0,
         lpstr_initial_dir: std::ptr::null(),
         lpstr_title: title.as_ptr(),
-        flags: 0x0008_0000 | 0x0000_1000 | 0x0000_0800 | 0x0000_0008, // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+        flags: 0x0008_0000 | 0x0000_1000 | 0x0000_0800 | 0x0000_0008,
         n_file_offset: 0,
         n_file_extension: 0,
         lpstr_def_ext: std::ptr::null(),
@@ -484,8 +462,7 @@ fn pick_executable(owner: HWND) -> Option<String> {
         dw_reserved: 0,
         flags_ex: 0,
     };
-    let ok = unsafe { get_open(&mut ofn) } != 0;
-    if !ok {
+    if unsafe { get_open(&mut ofn) } == 0 {
         return None;
     }
     let end = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
@@ -496,7 +473,6 @@ fn pick_executable(owner: HWND) -> Option<String> {
     }
 }
 
-/// Split space-separated command arguments while respecting simple `"double quotes"`.
 fn parse_args_line(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -533,15 +509,15 @@ fn format_args_line(args: &[String]) -> String {
 
 fn action_short_label(a: &ActionConfig) -> String {
     match a {
-        ActionConfig::None => "None".to_string(),
-        ActionConfig::ToggleMute => "Toggle Speaker Mute".to_string(),
-        ActionConfig::ToggleMicMute => "Toggle Microphone Mute".to_string(),
-        ActionConfig::MediaPlayPause => "Media Play / Pause".to_string(),
-        ActionConfig::LockScreen => "Lock PC".to_string(),
-        ActionConfig::RunHotkey { preset } => format!("Hotkey: {}", preset.name()),
-        ActionConfig::LaunchApp { exe, args } if args.is_empty() => format!("App: {exe}"),
-        ActionConfig::LaunchApp { exe, args } => format!("App: {exe} ({} arg)", args.len()),
-        ActionConfig::OpenUrl { url } => format!("URL: {url}"),
+        ActionConfig::None => "Do nothing".to_string(),
+        ActionConfig::ToggleMute => "Mute / Unmute Sound".to_string(),
+        ActionConfig::ToggleMicMute => "Mute / Unmute Mic".to_string(),
+        ActionConfig::MediaPlayPause => "Play / Pause Media".to_string(),
+        ActionConfig::LockScreen => "Lock Computer".to_string(),
+        ActionConfig::RunHotkey { preset } => format!("Shortcut: {}", preset.name()),
+        ActionConfig::LaunchApp { exe, args } if args.is_empty() => format!("Open: {exe}"),
+        ActionConfig::LaunchApp { exe, .. } => format!("Open: {exe}"),
+        ActionConfig::OpenUrl { url } => format!("Website: {url}"),
     }
 }
 
@@ -581,14 +557,13 @@ struct AppUiState {
     callbacks: UiCallbacks,
     active_page: usize,
     hover_page: Option<usize>,
-    status_tone: u8, // 0=muted, 1=ok, 2=err
-    badge_state: u8, // 0=active, 1=paused, 2=disabled
+    status_tone: u8,
+    badge_state: u8,
     draft_cfg: EdgeTapConfig,
     selected_slot: usize,
     page_ctrls: [Vec<HWND>; PAGE_COUNT],
     layout: Vec<LayoutEntry>,
 
-    // Brushes & fonts (destroyed cleanly on close!)
     br_header: HBRUSH,
     br_sidebar: HBRUSH,
     br_canvas: HBRUSH,
@@ -600,20 +575,22 @@ struct AppUiState {
     font_reg: HFONT,
     font_small: HFONT,
 
-    // Chrome controls
     hdr_sub: HWND,
     status_lbl: HWND,
 
-    // Page 0: Overview
-    ov_status_lines: [HWND; 6],
+    // Page 0: Home
+    ov_status: HWND,
     chk_enabled_live: HWND,
     chk_pause_live: HWND,
-    chk_start_enabled: HWND,
+    cmb_act_mod: HWND,
+    chk_system_osd: HWND,
     chk_autostart: HWND,
+    chk_start_enabled: HWND,
     chk_show_osd: HWND,
     chk_show_notifs: HWND,
+    guide_step1: HWND,
 
-    // Page 1: Edges & Sliders
+    // Page 1: Sliders
     chk_vol_en: HWND,
     cmb_vol_edge: HWND,
     cmb_vol_axis: HWND,
@@ -621,8 +598,6 @@ struct AppUiState {
     ed_vol_sens: HWND,
     ed_vol_min: HWND,
     ed_vol_max: HWND,
-    ed_vol_hz: HWND,
-
     chk_bri_en: HWND,
     cmb_bri_edge: HWND,
     cmb_bri_axis: HWND,
@@ -630,25 +605,13 @@ struct AppUiState {
     ed_bri_sens: HWND,
     ed_bri_min: HWND,
     ed_bri_max: HWND,
-    ed_bri_hz: HWND,
-    cmb_bri_backend: HWND,
-    chk_bri_dxva2: HWND,
-
     cmb_left_act: HWND,
     chk_left_inv: HWND,
     cmb_top_act: HWND,
     chk_top_inv: HWND,
     ed_step_ratio: HWND,
 
-    // Page 2: Zones & Preview
-    ed_left: HWND,
-    ed_top: HWND,
-    ed_right: HWND,
-    ed_bottom: HWND,
-    ed_corner_w: HWND,
-    ed_corner_h: HWND,
-
-    // Page 3: Corner Actions
+    // Page 2: Corners
     lst_slots: HWND,
     lbl_slot_editing: HWND,
     cmb_act_type: HWND,
@@ -663,11 +626,21 @@ struct AppUiState {
     ed_url: HWND,
     lbl_act_hint: HWND,
 
-    // Page 4: Detection & Rules
+    // Page 3: Zones
+    ed_left: HWND,
+    ed_top: HWND,
+    ed_right: HWND,
+    ed_bottom: HWND,
+    ed_corner_w: HWND,
+    ed_corner_h: HWND,
+
+    // Page 4: Advanced
     cmb_mode: HWND,
     cmb_pause_hk: HWND,
-    cmb_act_mod: HWND,
-    chk_system_osd: HWND,
+    cmb_bri_backend: HWND,
+    ed_vol_hz: HWND,
+    ed_bri_hz: HWND,
+    chk_bri_dxva2: HWND,
     chk_auto_fb: HWND,
     chk_fullscreen: HWND,
     ed_deadzone: HWND,
@@ -678,13 +651,11 @@ struct AppUiState {
     chk_exact_count: HWND,
     chk_cancel_multi: HWND,
     chk_palm_reject: HWND,
+    sys_info_line: HWND,
     ed_excluded: HWND,
     ed_schemes: HWND,
 
-    // Page 5: System & Tools
-    sys_info_lines: [HWND; 6],
-
-    // Live zone preview cache
+    // Live zone map preview cache
     prev_left: f32,
     prev_top: f32,
     prev_right: f32,
@@ -702,16 +673,20 @@ struct AppUiState {
 impl AppUiState {
     fn dispose_gdi(&self) {
         unsafe {
-            let _ = DeleteObject(HGDIOBJ(self.br_header.0));
-            let _ = DeleteObject(HGDIOBJ(self.br_sidebar.0));
-            let _ = DeleteObject(HGDIOBJ(self.br_canvas.0));
-            let _ = DeleteObject(HGDIOBJ(self.br_card.0));
-            let _ = DeleteObject(HGDIOBJ(self.br_footer.0));
-            let _ = DeleteObject(HGDIOBJ(self.font_title.0));
-            let _ = DeleteObject(HGDIOBJ(self.font_h1.0));
-            let _ = DeleteObject(HGDIOBJ(self.font_bold.0));
-            let _ = DeleteObject(HGDIOBJ(self.font_reg.0));
-            let _ = DeleteObject(HGDIOBJ(self.font_small.0));
+            for h in [
+                self.br_header.0,
+                self.br_sidebar.0,
+                self.br_canvas.0,
+                self.br_card.0,
+                self.br_footer.0,
+                self.font_title.0,
+                self.font_h1.0,
+                self.font_bold.0,
+                self.font_reg.0,
+                self.font_small.0,
+            ] {
+                let _ = DeleteObject(HGDIOBJ(h));
+            }
         }
     }
 }
@@ -724,7 +699,6 @@ fn set_txt(hwnd: HWND, text: &str) {
     let w = wide(text);
     let _ = unsafe { SetWindowTextW(hwnd, PCWSTR(w.as_ptr())) };
 }
-
 fn get_txt(hwnd: HWND) -> String {
     let len = unsafe { GetWindowTextLengthW(hwnd) };
     if len <= 0 {
@@ -734,11 +708,9 @@ fn get_txt(hwnd: HWND) -> String {
     let got = unsafe { GetWindowTextW(hwnd, &mut buf) };
     String::from_utf16_lossy(&buf[..got as usize])
 }
-
 fn get_chk(hwnd: HWND) -> bool {
     unsafe { SendMessageW(hwnd, BM_GETCHECK, None, None) }.0 as usize == BST_CHECKED
 }
-
 fn set_chk(hwnd: HWND, val: bool) {
     unsafe {
         SendMessageW(
@@ -746,22 +718,17 @@ fn set_chk(hwnd: HWND, val: bool) {
             BM_SETCHECK,
             Some(WPARAM(usize::from(val))),
             Some(LPARAM(0)),
-        );
-    }
+        )
+    };
 }
-
 fn get_sel(hwnd: HWND) -> usize {
     unsafe { SendMessageW(hwnd, CB_GETCURSEL, None, None) }
         .0
         .max(0) as usize
 }
-
 fn set_sel(hwnd: HWND, idx: usize) {
-    unsafe {
-        SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0)));
-    }
+    unsafe { SendMessageW(hwnd, CB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0))) };
 }
-
 fn add_combo_items(hwnd: HWND, items: &[&str]) {
     for &item in items {
         let w = wide(item);
@@ -771,8 +738,8 @@ fn add_combo_items(hwnd: HWND, items: &[&str]) {
                 CB_ADDSTRING,
                 Some(WPARAM(0)),
                 Some(LPARAM(w.as_ptr() as isize)),
-            );
-        }
+            )
+        };
     }
 }
 
@@ -881,13 +848,14 @@ fn mk(
 }
 
 fn content_offsets(client: &RECT, dpi: u32) -> (i32, i32, i32, i32) {
-    let base_w = scale_dpi(WIN_W, dpi);
-    let base_h = scale_dpi(WIN_H, dpi);
-    let extra_w = (client.right - base_w).max(0);
-    let extra_h = (client.bottom - base_h).max(0);
-    let ox = extra_w / 2;
-    let oy = (extra_h / 2).min(scale_dpi(48, dpi));
-    (extra_w, extra_h, ox, oy)
+    let extra_w = (client.right - scale_dpi(WIN_W, dpi)).max(0);
+    let extra_h = (client.bottom - scale_dpi(WIN_H, dpi)).max(0);
+    (
+        extra_w,
+        extra_h,
+        extra_w / 2,
+        (extra_h / 2).min(scale_dpi(48, dpi)),
+    )
 }
 
 fn apply_layout_unlocked(hwnd: HWND) {
@@ -969,96 +937,80 @@ pub fn refresh_live_status_from_external() {
         Some((
             ui.hwnd,
             ui.hdr_sub,
+            ui.ov_status,
+            ui.guide_step1,
+            ui.sys_info_line,
             ui.chk_enabled_live,
             ui.chk_pause_live,
-            ui.ov_status_lines,
-            ui.sys_info_lines,
             Arc::clone(&ui.controller),
         ))
     });
-    if let Some((hwnd, hdr_sub, chk_en, chk_pa, ov, sys, ctrl)) = snap {
-        populate_status_readouts(hdr_sub, chk_en, chk_pa, &ov, &sys, &ctrl);
+    if let Some((hwnd, hdr_sub, ov_status, g1, sys_l, chk_en, chk_pa, ctrl)) = snap {
+        let st = ctrl.input_status();
+        let cfg = ctrl.config();
+        let mod_hint = friendly_mode_hint(cfg.app.activation_modifier);
+        let sub = if !ctrl.is_enabled() {
+            format!("v{}  ·  Turned off", env!("CARGO_PKG_VERSION"))
+        } else if ctrl.is_paused() {
+            format!("v{}  ·  Paused right now", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!("v{}  ·  {mod_hint}", env!("CARGO_PKG_VERSION"))
+        };
+        set_txt(hdr_sub, &sub);
+        set_chk(chk_en, ctrl.is_enabled());
+        set_chk(chk_pa, ctrl.is_paused());
+
+        let ready_txt = if !ctrl.is_enabled() {
+            "EdgeTap is turned off."
+        } else if ctrl.is_paused() {
+            "Paused — uncheck Pause to resume."
+        } else if st.is_screen_edge_fallback {
+            "Using screen edges (mouse mode)."
+        } else if st.source.is_some() {
+            "Ready — laptop touchpad detected."
+        } else {
+            "No touchpad found (try Advanced)."
+        };
+        set_txt(ov_status, ready_txt);
+
+        let step1 = match cfg.app.activation_modifier {
+            ActivationModifier::Alt => {
+                "1.  Hold Alt on your keyboard while using the touchpad (keeps normal typing safe)."
+            }
+            ActivationModifier::Ctrl => {
+                "1.  Hold Ctrl on your keyboard while using the touchpad (keeps normal typing safe)."
+            }
+            ActivationModifier::Shift => {
+                "1.  Hold Shift on your keyboard while using the touchpad (keeps normal typing safe)."
+            }
+            ActivationModifier::None => {
+                "1.  No key needed — touchpad edge slides and corner taps work anytime."
+            }
+        };
+        set_txt(g1, step1);
+
+        let dev = st
+            .capabilities
+            .as_ref()
+            .and_then(|c| c.device_summary.first())
+            .cloned()
+            .unwrap_or_else(|| "None".to_string());
+        let (di, da) = ctrl.dropped_counts();
+        set_txt(
+            sys_l,
+            &format!(
+                "v{}  ·  {}  ·  {}  ·  Dropped: {di}/{da}",
+                env!("CARGO_PKG_VERSION"),
+                st.label,
+                dev
+            ),
+        );
         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
     }
 }
 
-fn populate_status_readouts(
-    hdr_sub: HWND,
-    chk_en: HWND,
-    chk_pa: HWND,
-    ov: &[HWND; 6],
-    sys: &[HWND; 6],
-    ctrl: &Arc<AppController>,
-) {
-    let st = ctrl.input_status();
-    let (drop_in, drop_act) = ctrl.dropped_counts();
-    let phys = st
-        .physical_rect
-        .map(|r| format!("{:.1} × {:.1} mm", r.width_mm, r.height_mm))
-        .unwrap_or_else(|| "Unspecified".to_string());
-    let aud = ctrl.audio_menu_status();
-    let bri = ctrl.brightness_menu_status();
-    set_txt(
-        hdr_sub,
-        &format!(
-            "v{}  |  {}  |  Audio: {}  |  Brightness: {}",
-            env!("CARGO_PKG_VERSION"),
-            st.label,
-            aud,
-            bri
-        ),
-    );
-    set_chk(chk_en, ctrl.is_enabled());
-    set_chk(chk_pa, ctrl.is_paused());
-
-    let lines_ov = [
-        format!("Mode:  {}", st.label),
-        format!("Touchpad size:  {phys}"),
-        format!("Audio backend:  {aud}"),
-        format!("Brightness backend:  {bri}"),
-        format!("Dropped events:  {drop_in} in / {drop_act} act"),
-        format!(
-            "Config:  {}",
-            ctrl.config_path()
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("config.toml")
-        ),
-    ];
-    for (h, s) in ov.iter().zip(lines_ov.iter()) {
-        set_txt(*h, s);
-    }
-
-    let dev = st
-        .capabilities
-        .as_ref()
-        .and_then(|c| c.device_summary.first())
-        .cloned()
-        .unwrap_or_else(|| "None detected".to_string());
-    let lines_sys = [
-        format!(
-            "Version:  EdgeTap v{} (native Rust + Win32/COM, PerMonitorV2)",
-            env!("CARGO_PKG_VERSION")
-        ),
-        format!("Input Mode:  {}", st.label),
-        format!("Device:  {dev}"),
-        format!(
-            "Audio:  {aud}   |   Brightness:  {bri}   |   Dropped:  {drop_in} in / {drop_act} act"
-        ),
-        format!("Config File:  {}", ctrl.config_path().display()),
-        format!(
-            "Global Pause:  {:?}   |   Activation:  {}",
-            ctrl.config().app.pause_hotkey,
-            ctrl.config().app.activation_modifier.label()
-        ),
-    ];
-    for (h, s) in sys.iter().zip(lines_sys.iter()) {
-        set_txt(*h, s);
-    }
-}
-
 fn sync_slot_editor_visibility_unlocked(page: usize, act_type: usize) {
-    let handles = APP_UI.with(|c| {
+    let h = APP_UI.with(|c| {
         let g = c.try_borrow().ok()?;
         let ui = g.as_ref()?;
         Some((
@@ -1085,33 +1037,33 @@ fn sync_slot_editor_visibility_unlocked(page: usize, act_type: usize) {
         lbl_url,
         ed_url,
         lbl_hint,
-    )) = handles
+    )) = h
     else {
         return;
     };
-    let on_page = page == 3;
+    let on = page == 2;
     let sw = |v: bool| if v { SW_SHOW } else { SW_HIDE };
     unsafe {
-        let _ = ShowWindow(lbl_hk, sw(on_page && act_type == 5));
-        let _ = ShowWindow(cmb_hk, sw(on_page && act_type == 5));
-        let _ = ShowWindow(lbl_exe, sw(on_page && act_type == 6));
-        let _ = ShowWindow(ed_exe, sw(on_page && act_type == 6));
-        let _ = ShowWindow(btn_br, sw(on_page && act_type == 6));
-        let _ = ShowWindow(lbl_args, sw(on_page && act_type == 6));
-        let _ = ShowWindow(ed_args, sw(on_page && act_type == 6));
-        let _ = ShowWindow(lbl_url, sw(on_page && act_type == 7));
-        let _ = ShowWindow(ed_url, sw(on_page && act_type == 7));
-        let _ = ShowWindow(lbl_hint, sw(on_page && matches!(act_type, 6 | 7)));
+        let _ = ShowWindow(lbl_hk, sw(on && act_type == 5));
+        let _ = ShowWindow(cmb_hk, sw(on && act_type == 5));
+        let _ = ShowWindow(lbl_exe, sw(on && act_type == 6));
+        let _ = ShowWindow(ed_exe, sw(on && act_type == 6));
+        let _ = ShowWindow(btn_br, sw(on && act_type == 6));
+        let _ = ShowWindow(lbl_args, sw(on && act_type == 6));
+        let _ = ShowWindow(ed_args, sw(on && act_type == 6));
+        let _ = ShowWindow(lbl_url, sw(on && act_type == 7));
+        let _ = ShowWindow(ed_url, sw(on && act_type == 7));
+        let _ = ShowWindow(lbl_hint, sw(on && matches!(act_type, 6 | 7)));
     }
-    if on_page && act_type == 6 {
+    if on && act_type == 6 {
         set_txt(
             lbl_hint,
-            "Shell hosts (cmd/powershell) & script files (.bat/.ps1/.vbs) are blocked for safety.",
+            "Pick any safe app (.exe). Scripts and shell tools are blocked for safety.",
         );
-    } else if on_page && act_type == 7 {
+    } else if on && act_type == 7 {
         set_txt(
             lbl_hint,
-            "Allows http://, https://, and extra schemes listed under Detection & Rules.",
+            "Start with https:// (for example https://youtube.com).",
         );
     }
 }
@@ -1122,8 +1074,7 @@ fn switch_page_unlocked(new_page: usize) {
         let mut g = c.try_borrow_mut().ok()?;
         let ui = g.as_mut()?;
         ui.active_page = p;
-        let lists = ui.page_ctrls.clone();
-        Some((ui.hwnd, lists, get_sel(ui.cmb_act_type)))
+        Some((ui.hwnd, ui.page_ctrls.clone(), get_sel(ui.cmb_act_type)))
     });
     let Some((hwnd, lists, act_type)) = snap else {
         return;
@@ -1135,7 +1086,7 @@ fn switch_page_unlocked(new_page: usize) {
         }
     }
     sync_slot_editor_visibility_unlocked(p, act_type);
-    if p == 0 || p == 5 {
+    if p == 0 || p == 4 {
         refresh_live_status_from_external();
     }
     let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
@@ -1255,7 +1206,7 @@ fn refresh_slots_listbox_unlocked() {
 }
 
 fn commit_current_slot_to_draft_unlocked() -> Result<(), String> {
-    let handles = APP_UI.with(|c| {
+    let h = APP_UI.with(|c| {
         let g = c.try_borrow().ok()?;
         let ui = g.as_ref()?;
         Some((
@@ -1268,14 +1219,12 @@ fn commit_current_slot_to_draft_unlocked() -> Result<(), String> {
             ui.ed_schemes,
         ))
     });
-    let Some((slot, cmb_t, cmb_hk, ed_exe, ed_args, ed_url, ed_schemes)) = handles else {
+    let Some((slot, cmb_t, cmb_hk, ed_exe, ed_args, ed_url, ed_schemes)) = h else {
         return Ok(());
     };
     let action = read_slot_editor_action(cmb_t, cmb_hk, ed_exe, ed_args, ed_url);
     match &action {
-        ActionConfig::LaunchApp { exe, args } => {
-            crate::config::validate_launch_target(exe, args)?;
-        }
+        ActionConfig::LaunchApp { exe, args } => crate::config::validate_launch_target(exe, args)?,
         ActionConfig::OpenUrl { url } => {
             let schemes: Vec<String> = get_txt(ed_schemes)
                 .split([',', ';', '\n', '\r'])
@@ -1316,18 +1265,13 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         ui.prev_bri_edge = cfg.brightness.edge;
         ui.prev_left_act = cfg.extra_edges.left_action;
         ui.prev_top_act = cfg.extra_edges.top_action;
-        ui.badge_state = if !ui.controller.is_enabled() {
-            2
-        } else if ui.controller.is_paused() {
-            1
-        } else {
-            0
-        };
         Some((
             ui.hwnd,
             ui.selected_slot,
-            ui.chk_start_enabled,
+            ui.cmb_act_mod,
+            ui.chk_system_osd,
             ui.chk_autostart,
+            ui.chk_start_enabled,
             ui.chk_show_osd,
             ui.chk_show_notifs,
             ui.chk_vol_en,
@@ -1337,7 +1281,6 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
             ui.ed_vol_sens,
             ui.ed_vol_min,
             ui.ed_vol_max,
-            ui.ed_vol_hz,
             ui.chk_bri_en,
             ui.cmb_bri_edge,
             ui.cmb_bri_axis,
@@ -1345,9 +1288,6 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
             ui.ed_bri_sens,
             ui.ed_bri_min,
             ui.ed_bri_max,
-            ui.ed_bri_hz,
-            ui.cmb_bri_backend,
-            ui.chk_bri_dxva2,
             ui.cmb_left_act,
             ui.chk_left_inv,
             ui.cmb_top_act,
@@ -1361,8 +1301,10 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
             ui.ed_corner_h,
             ui.cmb_mode,
             ui.cmb_pause_hk,
-            ui.cmb_act_mod,
-            ui.chk_system_osd,
+            ui.cmb_bri_backend,
+            ui.ed_vol_hz,
+            ui.ed_bri_hz,
+            ui.chk_bri_dxva2,
             ui.chk_auto_fb,
             ui.chk_fullscreen,
             ui.ed_deadzone,
@@ -1380,8 +1322,10 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
     let Some((
         hwnd,
         slot,
-        chk_start_en,
+        cmb_act_mod,
+        chk_sys_osd,
         chk_auto,
+        chk_start_en,
         chk_osd,
         chk_notifs,
         chk_vol_en,
@@ -1391,7 +1335,6 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         ed_vol_sens,
         ed_vol_min,
         ed_vol_max,
-        ed_vol_hz,
         chk_bri_en,
         cmb_bri_edge,
         cmb_bri_axis,
@@ -1399,9 +1342,6 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         ed_bri_sens,
         ed_bri_min,
         ed_bri_max,
-        ed_bri_hz,
-        cmb_bri_backend,
-        chk_bri_dxva2,
         cmb_left_act,
         chk_left_inv,
         cmb_top_act,
@@ -1415,8 +1355,10 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         ed_corner_h,
         cmb_mode,
         cmb_pause_hk,
-        cmb_act_mod,
-        chk_system_osd,
+        cmb_bri_backend,
+        ed_vol_hz,
+        ed_bri_hz,
+        chk_bri_dxva2,
         chk_auto_fb,
         chk_fullscreen,
         ed_deadzone,
@@ -1434,8 +1376,18 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         return;
     };
 
-    set_chk(chk_start_en, cfg.app.start_enabled);
+    set_sel(
+        cmb_act_mod,
+        match cfg.app.activation_modifier {
+            ActivationModifier::Alt => 0,
+            ActivationModifier::Ctrl => 1,
+            ActivationModifier::Shift => 2,
+            ActivationModifier::None => 3,
+        },
+    );
+    set_chk(chk_sys_osd, cfg.app.use_system_osd);
     set_chk(chk_auto, is_autostart_enabled());
+    set_chk(chk_start_en, cfg.app.start_enabled);
     set_chk(chk_osd, cfg.app.show_osd);
     set_chk(chk_notifs, cfg.app.show_notifications);
 
@@ -1520,16 +1472,6 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
             PauseHotkey::CtrlAltShiftE => 2,
         },
     );
-    set_sel(
-        cmb_act_mod,
-        match cfg.app.activation_modifier {
-            ActivationModifier::Alt => 0,
-            ActivationModifier::Ctrl => 1,
-            ActivationModifier::Shift => 2,
-            ActivationModifier::None => 3,
-        },
-    );
-    set_chk(chk_system_osd, cfg.app.use_system_osd);
     set_chk(chk_auto_fb, cfg.app.allow_screen_edge_auto_fallback);
     set_chk(chk_fullscreen, cfg.app.pause_in_fullscreen);
     set_txt(
@@ -1595,18 +1537,18 @@ fn refresh_preview_unlocked() {
     let Some((
         hwnd,
         page,
-        ed_l,
-        ed_t,
-        ed_r,
-        ed_b,
-        ed_cw,
-        ed_ch,
-        chk_v,
-        chk_b,
-        cmb_ve,
-        cmb_be,
-        cmb_la,
-        cmb_ta,
+        el,
+        et,
+        er,
+        eb,
+        ecw,
+        ech,
+        cv,
+        cb,
+        cve,
+        cbe,
+        cla,
+        cta,
         fl,
         ft,
         fr,
@@ -1617,19 +1559,19 @@ fn refresh_preview_unlocked() {
     else {
         return;
     };
-    let pl = parse_pct(ed_l, fl);
-    let pt = parse_pct(ed_t, ft);
-    let pr = parse_pct(ed_r, fr);
-    let pb = parse_pct(ed_b, fb);
-    let pcw = parse_pct(ed_cw, fcw).max(0.06);
-    let pch = parse_pct(ed_ch, fch).max(0.06);
-    let ve = get_chk(chk_v);
-    let be = get_chk(chk_b);
-    let vedge = idx_to_edge(get_sel(cmb_ve));
-    let bedge = idx_to_edge(get_sel(cmb_be));
-    let la = idx_to_edge_action(get_sel(cmb_la));
-    let ta = idx_to_edge_action(get_sel(cmb_ta));
-
+    let (pl, pt, pr, pb) = (
+        parse_pct(el, fl),
+        parse_pct(et, ft),
+        parse_pct(er, fr),
+        parse_pct(eb, fb),
+    );
+    let (pcw, pch) = (parse_pct(ecw, fcw).max(0.06), parse_pct(ech, fch).max(0.06));
+    let (ve, be) = (get_chk(cv), get_chk(cb));
+    let (vedge, bedge) = (idx_to_edge(get_sel(cve)), idx_to_edge(get_sel(cbe)));
+    let (la, ta) = (
+        idx_to_edge_action(get_sel(cla)),
+        idx_to_edge_action(get_sel(cta)),
+    );
     APP_UI.with(|c| {
         if let Ok(mut g) = c.try_borrow_mut() {
             if let Some(ui) = g.as_mut() {
@@ -1648,17 +1590,16 @@ fn refresh_preview_unlocked() {
             }
         }
     });
-    if page == 0 || page == 2 {
+    if page == 0 || page == 3 {
         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
     }
 }
 
 fn save_all_unlocked() {
     if let Err(e) = commit_current_slot_to_draft_unlocked() {
-        set_status_unlocked(&format!("Corner slot error: {e}"), 2);
+        set_status_unlocked(&format!("Corner shortcut error: {e}"), 2);
         return;
     }
-
     let snap = APP_UI.with(|c| {
         let g = c.try_borrow().ok()?;
         let ui = g.as_ref()?;
@@ -1666,8 +1607,10 @@ fn save_all_unlocked() {
             Arc::clone(&ui.controller),
             ui.callbacks.clone(),
             ui.draft_cfg.clone(),
-            ui.chk_start_enabled,
+            ui.cmb_act_mod,
+            ui.chk_system_osd,
             ui.chk_autostart,
+            ui.chk_start_enabled,
             ui.chk_show_osd,
             ui.chk_show_notifs,
             ui.chk_vol_en,
@@ -1701,8 +1644,6 @@ fn save_all_unlocked() {
             ui.ed_corner_h,
             ui.cmb_mode,
             ui.cmb_pause_hk,
-            ui.cmb_act_mod,
-            ui.chk_system_osd,
             ui.chk_auto_fb,
             ui.chk_fullscreen,
             ui.ed_deadzone,
@@ -1721,8 +1662,10 @@ fn save_all_unlocked() {
         ctrl,
         cbs,
         mut cfg,
-        chk_start_en,
+        cmb_act_mod,
+        chk_sys_osd,
         chk_auto,
+        chk_start_en,
         chk_osd,
         chk_notifs,
         chk_vol_en,
@@ -1756,8 +1699,6 @@ fn save_all_unlocked() {
         ed_corner_h,
         cmb_mode,
         cmb_pause_hk,
-        cmb_act_mod,
-        chk_system_osd,
         chk_auto_fb,
         chk_fullscreen,
         ed_deadzone,
@@ -1775,34 +1716,41 @@ fn save_all_unlocked() {
         return;
     };
 
-    let pf = |h: HWND, name: &str| -> Result<f32, String> {
-        let s = get_txt(h);
-        s.trim()
+    let pf = |h: HWND, name: &str| {
+        get_txt(h)
+            .trim()
             .parse::<f32>()
-            .map_err(|_| format!("Invalid number for {name}: '{s}'"))
+            .map_err(|_| format!("Enter a valid number for {name}."))
     };
-    let pu8 = |h: HWND, name: &str| -> Result<u8, String> {
-        let s = get_txt(h);
-        s.trim()
+    let pu8 = |h: HWND, name: &str| {
+        get_txt(h)
+            .trim()
             .parse::<u8>()
-            .map_err(|_| format!("Invalid 0-100 integer for {name}: '{s}'"))
+            .map_err(|_| format!("Enter 0–100 for {name}."))
     };
-    let pu32 = |h: HWND, name: &str| -> Result<u32, String> {
-        let s = get_txt(h);
-        s.trim()
+    let pu32 = |h: HWND, name: &str| {
+        get_txt(h)
+            .trim()
             .parse::<u32>()
-            .map_err(|_| format!("Invalid integer for {name}: '{s}'"))
+            .map_err(|_| format!("Enter a whole number for {name}."))
     };
-    let pu64 = |h: HWND, name: &str| -> Result<u64, String> {
-        let s = get_txt(h);
-        s.trim()
+    let pu64 = |h: HWND, name: &str| {
+        get_txt(h)
+            .trim()
             .parse::<u64>()
-            .map_err(|_| format!("Invalid integer for {name}: '{s}'"))
+            .map_err(|_| format!("Enter a whole number for {name}."))
     };
 
-    let build_res = (|| -> Result<(), String> {
-        cfg.app.start_enabled = get_chk(chk_start_en);
+    let res = (|| -> Result<(), String> {
+        cfg.app.activation_modifier = match get_sel(cmb_act_mod) {
+            1 => ActivationModifier::Ctrl,
+            2 => ActivationModifier::Shift,
+            3 => ActivationModifier::None,
+            _ => ActivationModifier::Alt,
+        };
+        cfg.app.use_system_osd = get_chk(chk_sys_osd);
         cfg.app.start_with_windows = get_chk(chk_auto);
+        cfg.app.start_enabled = get_chk(chk_start_en);
         cfg.app.show_osd = get_chk(chk_osd);
         cfg.app.show_notifications = get_chk(chk_notifs);
         cfg.app.pause_in_fullscreen = get_chk(chk_fullscreen);
@@ -1819,13 +1767,6 @@ fn save_all_unlocked() {
             2 => PauseHotkey::CtrlAltShiftE,
             _ => PauseHotkey::None,
         };
-        cfg.app.activation_modifier = match get_sel(cmb_act_mod) {
-            1 => ActivationModifier::Ctrl,
-            2 => ActivationModifier::Shift,
-            3 => ActivationModifier::None,
-            _ => ActivationModifier::Alt,
-        };
-        cfg.app.use_system_osd = get_chk(chk_system_osd);
         cfg.app.excluded_apps = get_txt(ed_excluded)
             .split([',', ';', '\n', '\r'])
             .map(|s| s.trim().to_string())
@@ -1836,7 +1777,7 @@ fn save_all_unlocked() {
         cfg.volume.edge = idx_to_edge(get_sel(cmb_vol_edge));
         cfg.volume.axis = idx_to_axis(get_sel(cmb_vol_axis));
         cfg.volume.up_increases = !get_chk(chk_vol_inv);
-        cfg.volume.percent_per_pad_ratio = pf(ed_vol_sens, "Volume %/pad")?;
+        cfg.volume.percent_per_pad_ratio = pf(ed_vol_sens, "Volume speed")?;
         cfg.volume.minimum_percent = pu8(ed_vol_min, "Volume Min %")?;
         cfg.volume.maximum_percent = pu8(ed_vol_max, "Volume Max %")?;
         cfg.volume.update_hz = pu32(ed_vol_hz, "Volume Hz")?;
@@ -1845,7 +1786,7 @@ fn save_all_unlocked() {
         cfg.brightness.edge = idx_to_edge(get_sel(cmb_bri_edge));
         cfg.brightness.axis = idx_to_axis(get_sel(cmb_bri_axis));
         cfg.brightness.right_increases = !get_chk(chk_bri_inv);
-        cfg.brightness.percent_per_pad_ratio = pf(ed_bri_sens, "Brightness %/pad")?;
+        cfg.brightness.percent_per_pad_ratio = pf(ed_bri_sens, "Brightness speed")?;
         cfg.brightness.minimum_percent = pu8(ed_bri_min, "Brightness Min %")?;
         cfg.brightness.maximum_percent = pu8(ed_bri_max, "Brightness Max %")?;
         cfg.brightness.update_hz = pu32(ed_bri_hz, "Brightness Hz")?;
@@ -1860,19 +1801,19 @@ fn save_all_unlocked() {
         cfg.extra_edges.left_invert = get_chk(chk_left_inv);
         cfg.extra_edges.top_action = idx_to_edge_action(get_sel(cmb_top_act));
         cfg.extra_edges.top_invert = get_chk(chk_top_inv);
-        cfg.extra_edges.step_ratio = pf(ed_step_ratio, "Step %")? / 100.0;
+        cfg.extra_edges.step_ratio = pf(ed_step_ratio, "Step size %")? / 100.0;
 
-        cfg.zones.left_edge_ratio = pf(ed_left, "Left Edge %")? / 100.0;
-        cfg.zones.top_edge_ratio = pf(ed_top, "Top Edge %")? / 100.0;
-        cfg.zones.right_edge_ratio = pf(ed_right, "Right Edge %")? / 100.0;
-        cfg.zones.bottom_edge_ratio = pf(ed_bottom, "Bottom Edge %")? / 100.0;
-        cfg.zones.corner_width_ratio = pf(ed_corner_w, "Corner Width %")? / 100.0;
-        cfg.zones.corner_height_ratio = pf(ed_corner_h, "Corner Height %")? / 100.0;
+        cfg.zones.left_edge_ratio = pf(ed_left, "Left edge %")? / 100.0;
+        cfg.zones.top_edge_ratio = pf(ed_top, "Top edge %")? / 100.0;
+        cfg.zones.right_edge_ratio = pf(ed_right, "Right edge %")? / 100.0;
+        cfg.zones.bottom_edge_ratio = pf(ed_bottom, "Bottom edge %")? / 100.0;
+        cfg.zones.corner_width_ratio = pf(ed_corner_w, "Corner width %")? / 100.0;
+        cfg.zones.corner_height_ratio = pf(ed_corner_h, "Corner height %")? / 100.0;
 
         cfg.recognition.drag_deadzone_ratio = pf(ed_deadzone, "Deadzone %")? / 100.0;
-        cfg.recognition.tap_max_duration_ms = pu64(ed_tap_dur, "Tap max ms")?;
-        cfg.recognition.tap_interval_ms = pu64(ed_tap_int, "Tap gap ms")?;
-        cfg.recognition.tap_max_drift_ratio = pf(ed_tap_drift, "Tap drift %")? / 100.0;
+        cfg.recognition.tap_max_duration_ms = pu64(ed_tap_dur, "Tap ms")?;
+        cfg.recognition.tap_interval_ms = pu64(ed_tap_int, "Gap ms")?;
+        cfg.recognition.tap_max_drift_ratio = pf(ed_tap_drift, "Drift %")? / 100.0;
         cfg.recognition.action_debounce_ms = pu64(ed_debounce, "Debounce ms")?;
         cfg.recognition.corner_action_exact_count = get_chk(chk_exact_count);
         cfg.recognition.cancel_on_contact_count_change = get_chk(chk_cancel_multi);
@@ -1883,48 +1824,23 @@ fn save_all_unlocked() {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let issues = cfg.validate();
-        if let Some(first) = issues.first() {
+        if let Some(first) = cfg.validate().first() {
             return Err(format!("{}: {}", first.key, first.message));
         }
-
         ctrl.save_and_reload_config(cfg.clone())?;
         if let Ok(exe) = std::env::current_exe() {
-            if let Err(e) = set_autostart_enabled(cfg.app.start_with_windows, &exe) {
-                return Err(format!("Saved config, but autostart update failed: {e}"));
-            }
+            set_autostart_enabled(cfg.app.start_with_windows, &exe)?;
         }
         Ok(())
     })();
 
-    match build_res {
+    match res {
         Ok(()) => {
             populate_all_fields_unlocked(&cfg);
             (cbs.on_saved)();
-            set_status_unlocked("Saved and applied cleanly.", 1);
+            set_status_unlocked("Saved! Your new settings are active.", 1);
         }
         Err(e) => set_status_unlocked(&e, 2),
-    }
-}
-
-fn draw_card(hdc: HDC, d: u32, x: i32, y: i32, w: i32, h: i32, br_card: HBRUSH) {
-    unsafe {
-        let pen = CreatePen(PS_SOLID, 1, COL_CARD_BORDER);
-        let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-        let old_b = SelectObject(hdc, HGDIOBJ(br_card.0));
-        let r = scale_dpi(8, d);
-        let _ = RoundRect(
-            hdc,
-            scale_dpi(x, d),
-            scale_dpi(y, d),
-            scale_dpi(x + w, d),
-            scale_dpi(y + h, d),
-            r,
-            r,
-        );
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        let _ = DeleteObject(HGDIOBJ(pen.0));
     }
 }
 
@@ -1937,7 +1853,7 @@ fn edge_effective_color(ui: &AppUiState, edge: Edge) -> (COLORREF, &'static str)
     if extra != EdgeAction::None {
         let lbl = match extra {
             EdgeAction::Volume => "Vol",
-            EdgeAction::Brightness => "Bri",
+            EdgeAction::Brightness => "Bright",
             EdgeAction::ScrollVertical | EdgeAction::ScrollHorizontal => "Scroll",
             EdgeAction::TabSwitch => "Tabs",
             EdgeAction::MediaSeek => "Seek",
@@ -1956,12 +1872,13 @@ fn edge_effective_color(ui: &AppUiState, edge: Edge) -> (COLORREF, &'static str)
 
 fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i32) {
     let d = ui.dpi;
-    let px = scale_dpi(x96, d);
-    let py = scale_dpi(y96, d);
-    let pw = scale_dpi(w96, d);
-    let ph = scale_dpi(h96, d);
-    let pr = scale_dpi(12, d);
-
+    let (px, py, pw, ph, pr) = (
+        scale_dpi(x96, d),
+        scale_dpi(y96, d),
+        scale_dpi(w96, d),
+        scale_dpi(h96, d),
+        scale_dpi(12, d),
+    );
     unsafe {
         let br_pad = CreateSolidBrush(COL_PAD_BG);
         let pen_b = CreatePen(PS_SOLID, scale_dpi(2, d).max(1), COL_ACCENT_TEAL);
@@ -2033,10 +1950,10 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
                 {
                     SetTextColor(hdc, COL_HEADER_BG);
                     let mut tr = rc;
-                    let mut tw_s = draw_w(lbl);
+                    let mut s = draw_w(lbl);
                     let _ = DrawTextW(
                         hdc,
-                        &mut tw_s,
+                        &mut s,
                         &mut tr,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
@@ -2090,10 +2007,10 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
                 {
                     SetTextColor(hdc, COL_HEADER_BG);
                     let mut tr = cr;
-                    let mut cw_s = draw_w(c_lbl);
+                    let mut s = draw_w(c_lbl);
                     let _ = DrawTextW(
                         hdc,
-                        &mut cw_s,
+                        &mut s,
                         &mut tr,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
@@ -2118,7 +2035,6 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
         }
-
         SelectObject(hdc, old_f);
         SelectObject(hdc, old_b);
         SelectObject(hdc, old_p);
@@ -2129,17 +2045,15 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
 
 fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
     let d = ui.dpi;
-    let (_extra_w, _extra_h, ox_px, oy_px) = content_offsets(client, d);
-    let ftr_h = scale_dpi(WIN_H - FOOTER_Y, d);
-    let ftr_y = (client.bottom - ftr_h).max(scale_dpi(HDR_H + 100, d));
-    // Helper converting 96-DPI base content coordinates + centering offsets into physical px.
+    let (_, _, ox_px, oy_px) = content_offsets(client, d);
+    let ftr_y = (client.bottom - scale_dpi(WIN_H - FOOTER_Y, d)).max(scale_dpi(HDR_H + 100, d));
     let cx = |px96: i32| scale_dpi(px96, d) + ox_px;
     let cy = |py96: i32| scale_dpi(py96, d) + oy_px;
-    let draw_card_off = |x: i32, y: i32, w: i32, h: i32| unsafe {
+    let card = |x: i32, y: i32, w: i32, h: i32| unsafe {
         let pen = CreatePen(PS_SOLID, 1, COL_CARD_BORDER);
-        let old_p = SelectObject(hdc, HGDIOBJ(pen.0));
-        let old_b = SelectObject(hdc, HGDIOBJ(ui.br_card.0));
-        let r = scale_dpi(8, d);
+        let op = SelectObject(hdc, HGDIOBJ(pen.0));
+        let ob = SelectObject(hdc, HGDIOBJ(ui.br_card.0));
+        let r = scale_dpi(10, d);
         let _ = RoundRect(
             hdc,
             cx(x),
@@ -2149,16 +2063,13 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             r,
             r,
         );
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
         let _ = DeleteObject(HGDIOBJ(pen.0));
     };
-    let _ = draw_card;
-    unsafe {
-        // Canvas background
-        FillRect(hdc, client, ui.br_canvas);
 
-        // Header
+    unsafe {
+        FillRect(hdc, client, ui.br_canvas);
         let hdr_h = scale_dpi(HDR_H, d);
         FillRect(
             hdc,
@@ -2182,20 +2093,18 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             br_acc,
         );
 
-        // Header right-side live state pill badge (anchored to right edge)
         let (badge_col, badge_txt) = match ui.badge_state {
-            2 => (COL_STATUS_ERR, "DISABLED"),
+            2 => (COL_STATUS_ERR, "OFF"),
             1 => (COL_STATUS_WARN, "PAUSED"),
-            _ => (COL_CORNER_FILL, "ACTIVE"),
+            _ => (COL_CORNER_FILL, "ON"),
         };
         let br_badge = CreateSolidBrush(badge_col);
         let pen_badge = CreatePen(PS_SOLID, 1, badge_col);
         let ob = SelectObject(hdc, HGDIOBJ(br_badge.0));
         let op = SelectObject(hdc, HGDIOBJ(pen_badge.0));
         let bx2 = client.right - scale_dpi(24, d);
-        let bx1 = bx2 - scale_dpi(100, d);
-        let by1 = scale_dpi(20, d);
-        let by2 = scale_dpi(46, d);
+        let bx1 = bx2 - scale_dpi(84, d);
+        let (by1, by2) = (scale_dpi(20, d), scale_dpi(46, d));
         let _ = RoundRect(hdc, bx1, by1, bx2, by2, scale_dpi(12, d), scale_dpi(12, d));
         SelectObject(hdc, ob);
         SelectObject(hdc, op);
@@ -2226,7 +2135,6 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
 
-        // Sidebar (full height between header and footer)
         let sb_w = scale_dpi(SIDEBAR_W, d);
         FillRect(
             hdc,
@@ -2238,11 +2146,10 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             },
             ui.br_sidebar,
         );
-
         for (idx, lbl) in NAV_LABELS.iter().enumerate() {
             let y1 = scale_dpi(NAV_Y0 + idx as i32 * (NAV_H + NAV_GAP), d);
             let y2 = y1 + scale_dpi(NAV_H, d);
-            let item_rc = RECT {
+            let irc = RECT {
                 left: scale_dpi(10, d),
                 top: y1,
                 right: sb_w - scale_dpi(10, d),
@@ -2256,31 +2163,31 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
                 } else {
                     COL_SIDEBAR_HOVER
                 };
-                let br_i = CreateSolidBrush(col);
-                let pen_i = CreatePen(PS_SOLID, 1, col);
-                let o1 = SelectObject(hdc, HGDIOBJ(br_i.0));
-                let o2 = SelectObject(hdc, HGDIOBJ(pen_i.0));
+                let bi = CreateSolidBrush(col);
+                let pi = CreatePen(PS_SOLID, 1, col);
+                let o1 = SelectObject(hdc, HGDIOBJ(bi.0));
+                let o2 = SelectObject(hdc, HGDIOBJ(pi.0));
                 let _ = RoundRect(
                     hdc,
-                    item_rc.left,
-                    item_rc.top,
-                    item_rc.right,
-                    item_rc.bottom,
+                    irc.left,
+                    irc.top,
+                    irc.right,
+                    irc.bottom,
                     scale_dpi(6, d),
                     scale_dpi(6, d),
                 );
                 SelectObject(hdc, o1);
                 SelectObject(hdc, o2);
-                let _ = DeleteObject(HGDIOBJ(br_i.0));
-                let _ = DeleteObject(HGDIOBJ(pen_i.0));
+                let _ = DeleteObject(HGDIOBJ(bi.0));
+                let _ = DeleteObject(HGDIOBJ(pi.0));
             }
             if is_active {
                 FillRect(
                     hdc,
                     &RECT {
-                        left: item_rc.left,
+                        left: irc.left,
                         top: y1 + scale_dpi(9, d),
-                        right: item_rc.left + scale_dpi(3, d),
+                        right: irc.left + scale_dpi(3, d),
                         bottom: y2 - scale_dpi(9, d),
                     },
                     br_acc,
@@ -2305,7 +2212,7 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             let mut tr = RECT {
                 left: scale_dpi(26, d),
                 top: y1,
-                right: item_rc.right - scale_dpi(8, d),
+                right: irc.right - scale_dpi(8, d),
                 bottom: y2,
             };
             let mut lw = draw_w(lbl);
@@ -2317,7 +2224,6 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             );
         }
 
-        // Sidebar footer version note
         SelectObject(hdc, HGDIOBJ(ui.font_small.0));
         SetTextColor(hdc, COL_SIDEBAR_MUTED);
         let mut sbf = RECT {
@@ -2326,7 +2232,7 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             right: sb_w - scale_dpi(10, d),
             bottom: ftr_y - scale_dpi(12, d),
         };
-        let mut sft = draw_w(&format!("v{} · Zero telemetry", env!("CARGO_PKG_VERSION")));
+        let mut sft = draw_w(&format!("v{} · Private", env!("CARGO_PKG_VERSION")));
         let _ = DrawTextW(
             hdc,
             &mut sft,
@@ -2335,12 +2241,11 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         );
         let _ = DeleteObject(HGDIOBJ(br_acc.0));
 
-        // Page title + subtitle + divider
         let (ptitle, psub) = PAGE_TITLES[ui.active_page];
         SelectObject(hdc, HGDIOBJ(ui.font_h1.0));
         SetTextColor(hdc, COL_TEXT_DARK);
         let mut pt_rc = RECT {
-            left: cx(220),
+            left: cx(208),
             top: cy(82),
             right: cx(876),
             bottom: cy(108),
@@ -2356,7 +2261,7 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         SelectObject(hdc, HGDIOBJ(ui.font_small.0));
         SetTextColor(hdc, COL_TEXT_MUTED);
         let mut ps_rc = RECT {
-            left: cx(220),
+            left: cx(208),
             top: cy(109),
             right: cx(876),
             bottom: cy(128),
@@ -2373,7 +2278,7 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         FillRect(
             hdc,
             &RECT {
-                left: cx(220),
+                left: cx(208),
                 top: cy(132),
                 right: cx(876),
                 bottom: cy(133),
@@ -2382,46 +2287,37 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         );
         let _ = DeleteObject(HGDIOBJ(br_div.0));
 
-        // Offset zone map origin in logical 96-DPI units matching physical (ox_px, oy_px).
         let map_ox = (ox_px as i64 * 96 / d as i64) as i32;
         let map_oy = (oy_px as i64 * 96 / d as i64) as i32;
-
-        // Page-specific card frames + live zone maps
         match ui.active_page {
             0 => {
-                draw_card_off(220, 144, 336, 232);
-                draw_card_off(572, 144, 304, 232);
-                draw_card_off(220, 392, 656, 158);
-                draw_zone_map(hdc, ui, 234 + map_ox, 174 + map_oy, 308, 174);
+                card(208, 144, 336, 228);
+                card(560, 144, 316, 228);
+                card(208, 388, 668, 172);
+                draw_zone_map(hdc, ui, 222 + map_ox, 174 + map_oy, 308, 170);
             }
             1 => {
-                draw_card_off(220, 144, 656, 128);
-                draw_card_off(220, 286, 656, 152);
-                draw_card_off(220, 452, 656, 110);
+                card(208, 144, 668, 124);
+                card(208, 284, 668, 124);
+                card(208, 424, 668, 136);
             }
             2 => {
-                draw_card_off(220, 144, 656, 276);
-                draw_card_off(220, 434, 656, 128);
-                draw_zone_map(hdc, ui, 338 + map_ox, 166 + map_oy, 420, 232);
+                card(208, 144, 668, 198);
+                card(208, 356, 668, 204);
             }
             3 => {
-                draw_card_off(220, 144, 656, 198);
-                draw_card_off(220, 356, 656, 206);
+                card(208, 144, 668, 276);
+                card(208, 434, 668, 126);
+                draw_zone_map(hdc, ui, 332 + map_ox, 166 + map_oy, 420, 232);
             }
             4 => {
-                draw_card_off(220, 144, 656, 126);
-                draw_card_off(220, 284, 656, 142);
-                draw_card_off(220, 440, 656, 122);
-            }
-            5 => {
-                draw_card_off(220, 144, 656, 156);
-                draw_card_off(220, 314, 656, 112);
-                draw_card_off(220, 440, 656, 122);
+                card(208, 144, 668, 122);
+                card(208, 278, 668, 118);
+                card(208, 408, 668, 154);
             }
             _ => {}
         }
 
-        // Footer bar + top hairline
         FillRect(
             hdc,
             &RECT {
@@ -2444,7 +2340,6 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             br_fdiv,
         );
         let _ = DeleteObject(HGDIOBJ(br_fdiv.0));
-
         SelectObject(hdc, of);
     }
 }
@@ -2484,7 +2379,6 @@ unsafe extern "system" fn app_wnd_proc(
             LRESULT(0)
         }
         WM_SIZE => {
-            // Skip relayout while minimized (SIZE_MINIMIZED = 1).
             if wparam.0 != 1 {
                 apply_layout_unlocked(hwnd);
             }
@@ -2649,7 +2543,6 @@ unsafe extern "system" fn app_wnd_proc(
                         return LRESULT(0);
                     }
                     if let Err(e) = commit_current_slot_to_draft_unlocked() {
-                        // Keep the user on the current slot so unsaved edits are never silently discarded.
                         unsafe {
                             SendMessageW(
                                 lst,
@@ -2658,7 +2551,7 @@ unsafe extern "system" fn app_wnd_proc(
                                 Some(LPARAM(0)),
                             );
                         }
-                        set_status_unlocked(&format!("Fix current slot first: {e}"), 2);
+                        set_status_unlocked(&format!("Fix this shortcut first: {e}"), 2);
                         return LRESULT(0);
                     }
                     load_slot_into_editor_unlocked(idx);
@@ -2679,7 +2572,6 @@ unsafe extern "system" fn app_wnd_proc(
                 }
                 return LRESULT(0);
             }
-            // Only respond to real clicks (BN_CLICKED == 0) on buttons and checkboxes.
             if code != BN_CLICKED {
                 return LRESULT(0);
             }
@@ -2701,11 +2593,11 @@ unsafe extern "system" fn app_wnd_proc(
                         refresh_live_status_from_external();
                         set_status_unlocked(
                             if val {
-                                "Gestures enabled."
+                                "EdgeTap turned on."
                             } else {
-                                "Gestures disabled."
+                                "EdgeTap turned off."
                             },
-                            if val { 1 } else { 0 },
+                            u8::from(val),
                         );
                     }
                 }
@@ -2725,9 +2617,9 @@ unsafe extern "system" fn app_wnd_proc(
                         refresh_live_status_from_external();
                         set_status_unlocked(
                             if val {
-                                "Gestures paused."
+                                "EdgeTap paused."
                             } else {
-                                "Gestures resumed."
+                                "EdgeTap resumed."
                             },
                             0,
                         );
@@ -2753,9 +2645,9 @@ unsafe extern "system" fn app_wnd_proc(
                                 });
                                 set_status_unlocked(
                                     if w {
-                                        "Start with Windows enabled (--background)."
+                                        "Will start automatically with Windows."
                                     } else {
-                                        "Start with Windows disabled."
+                                        "Startup disabled."
                                     },
                                     1,
                                 );
@@ -2769,21 +2661,17 @@ unsafe extern "system" fn app_wnd_proc(
                 }
                 ID_BTN_BROWSE_APP => {
                     if let Some(chosen) = pick_executable(hwnd) {
-                        let ed = APP_UI.with(|c| {
+                        if let Some(h) = APP_UI.with(|c| {
                             c.try_borrow()
                                 .ok()
                                 .and_then(|g| g.as_ref().map(|u| u.ed_exe))
-                        });
-                        if let Some(h) = ed {
+                        }) {
                             set_txt(h, &chosen);
                         }
                     }
                 }
                 ID_BTN_APPLY_SLOT => match commit_current_slot_to_draft_unlocked() {
-                    Ok(()) => set_status_unlocked(
-                        "Corner slot updated. Click Save & Apply to persist.",
-                        1,
-                    ),
+                    Ok(()) => set_status_unlocked("Shortcut updated. Click Save to keep it.", 1),
                     Err(e) => set_status_unlocked(&e, 2),
                 },
                 ID_BTN_TEST_SLOT => {
@@ -2807,10 +2695,10 @@ unsafe extern "system" fn app_wnd_proc(
                                 MessageBoxW(
                                     Some(hwnd),
                                     PCWSTR(
-                                        wide("Lock your PC now to test this corner action?")
+                                        wide("Lock your computer right now to test this shortcut?")
                                             .as_ptr(),
                                     ),
-                                    PCWSTR(wide("Confirm Lock PC Test").as_ptr()),
+                                    PCWSTR(wide("Test Lock Computer").as_ptr()),
                                     MB_YESNO | MB_ICONQUESTION,
                                 )
                             };
@@ -2822,10 +2710,7 @@ unsafe extern "system" fn app_wnd_proc(
                             Ok(m) => {
                                 if let ActionConfig::RunHotkey { preset } = &action {
                                     set_status_unlocked(
-                                        &format!(
-                                            "Sent {} to active window (EdgeTap had focus).",
-                                            preset.name()
-                                        ),
+                                        &format!("Sent {} to the active window.", preset.name()),
                                         1,
                                     );
                                 } else {
@@ -2837,12 +2722,11 @@ unsafe extern "system" fn app_wnd_proc(
                     }
                 }
                 ID_BTN_TEST_VOL => {
-                    let ctrl = APP_UI.with(|c| {
+                    if let Some(ctrl) = APP_UI.with(|c| {
                         c.try_borrow()
                             .ok()
                             .and_then(|g| g.as_ref().map(|u| Arc::clone(&u.controller)))
-                    });
-                    if let Some(ctrl) = ctrl {
+                    }) {
                         let r = ctrl.test_volume_pulse();
                         refresh_live_status_from_external();
                         match r {
@@ -2852,12 +2736,11 @@ unsafe extern "system" fn app_wnd_proc(
                     }
                 }
                 ID_BTN_TEST_BRI => {
-                    let ctrl = APP_UI.with(|c| {
+                    if let Some(ctrl) = APP_UI.with(|c| {
                         c.try_borrow()
                             .ok()
                             .and_then(|g| g.as_ref().map(|u| Arc::clone(&u.controller)))
-                    });
-                    if let Some(ctrl) = ctrl {
+                    }) {
                         let r = ctrl.test_brightness_pulse();
                         refresh_live_status_from_external();
                         match r {
@@ -2867,23 +2750,15 @@ unsafe extern "system" fn app_wnd_proc(
                     }
                 }
                 ID_BTN_DIAG | ID_BTN_DIAG_DXVA2 => {
-                    let ctrl = APP_UI.with(|c| {
+                    if let Some(ctrl) = APP_UI.with(|c| {
                         c.try_borrow()
                             .ok()
                             .and_then(|g| g.as_ref().map(|u| Arc::clone(&u.controller)))
-                    });
-                    if let Some(ctrl) = ctrl {
+                    }) {
                         let dxva2 = id == ID_BTN_DIAG_DXVA2;
                         match ctrl.export_diagnostics(dxva2) {
                             Ok(p) => match open_with_shell(&p.to_string_lossy()) {
-                                Ok(()) => set_status_unlocked(
-                                    if dxva2 {
-                                        "DXVA2 diagnostics report opened."
-                                    } else {
-                                        "Diagnostics report opened."
-                                    },
-                                    1,
-                                ),
+                                Ok(()) => set_status_unlocked("Opened diagnostics report.", 1),
                                 Err(e) => set_status_unlocked(&e, 2),
                             },
                             Err(e) => set_status_unlocked(&e, 2),
@@ -2911,12 +2786,11 @@ unsafe extern "system" fn app_wnd_proc(
                     }
                 }
                 ID_BTN_OPEN_FOLDER => {
-                    let p = APP_UI.with(|c| {
+                    if let Some(dir) = APP_UI.with(|c| {
                         c.try_borrow().ok().and_then(|g| {
                             g.as_ref().map(|u| u.controller.config_dir().to_path_buf())
                         })
-                    });
-                    if let Some(dir) = p {
+                    }) {
                         let _ = std::fs::create_dir_all(&dir);
                         if let Err(e) = open_with_shell(&dir.to_string_lossy()) {
                             set_status_unlocked(&e, 2);
@@ -2928,8 +2802,8 @@ unsafe extern "system" fn app_wnd_proc(
                     let ans = unsafe {
                         MessageBoxW(
                             Some(hwnd),
-                            PCWSTR(wide("Reset all EdgeTap zones, edges, recognition timings, corner actions, and startup toggle back to defaults?").as_ptr()),
-                            PCWSTR(wide("Reset EdgeTap Defaults").as_ptr()),
+                            PCWSTR(wide("Reset all EdgeTap settings and shortcuts back to the defaults?").as_ptr()),
+                            PCWSTR(wide("Reset EdgeTap").as_ptr()),
                             MB_YESNO | MB_ICONQUESTION,
                         )
                     };
@@ -2952,10 +2826,7 @@ unsafe extern "system" fn app_wnd_proc(
                                 }
                                 populate_all_fields_unlocked(&def);
                                 (cbs.on_saved)();
-                                set_status_unlocked(
-                                    "Reset all settings and startup toggle to defaults.",
-                                    1,
-                                );
+                                set_status_unlocked("All settings reset to defaults.", 1);
                             }
                             Err(e) => set_status_unlocked(&e, 2),
                         }
@@ -2966,10 +2837,8 @@ unsafe extern "system" fn app_wnd_proc(
                         MessageBoxW(
                             Some(hwnd),
                             PCWSTR(
-                                wide(
-                                    "Uninstall EdgeTap completely?\r\n\r\nThis will stop EdgeTap, reset all settings (deleting config, backups, and logs), remove shortcuts and autostart, and delete all app files automatically.",
-                                )
-                                .as_ptr(),
+                                wide("Uninstall EdgeTap completely?\r\n\r\nThis resets all settings, removes shortcuts and startup entries, and deletes all app files automatically.")
+                                    .as_ptr(),
                             ),
                             PCWSTR(wide("Uninstall EdgeTap").as_ptr()),
                             MB_YESNO | MB_ICONQUESTION,
@@ -2995,29 +2864,25 @@ unsafe extern "system" fn app_wnd_proc(
                             .and_then(|p| p.parent())
                             .map(std::path::Path::to_path_buf);
                         let uninstaller = install_dir.as_ref().map(|d| d.join("Uninstall.exe"));
-                        let has_uninstaller = uninstaller.as_ref().is_some_and(|p| p.is_file());
                         if let (Some(un_exe), Some(inst_dir)) = (uninstaller, install_dir) {
-                            if has_uninstaller {
+                            if un_exe.is_file() {
                                 let mut cmd = std::process::Command::new(&un_exe);
                                 cmd.args(["--uninstall", "--silent", "--delete-settings"])
                                     .arg("--install-dir")
                                     .arg(&inst_dir)
-                                    .creation_flags(0x0000_0208); // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+                                    .creation_flags(0x0000_0208);
                                 match cmd.spawn() {
                                     Ok(_) => {
                                         close_and_dispose();
                                         (cbs.on_exit_requested)();
                                     }
-                                    Err(e) => {
-                                        set_status_unlocked(
-                                            &format!("Failed to launch uninstaller: {e}"),
-                                            2,
-                                        );
-                                    }
+                                    Err(e) => set_status_unlocked(
+                                        &format!("Could not start uninstaller: {e}"),
+                                        2,
+                                    ),
                                 }
                                 return LRESULT(0);
                             }
-                            // Portable fallback: reset autostart, delete saved settings/logs & local config.
                             if let Some(ref exe) = exe_path {
                                 let _ = set_autostart_enabled(false, exe);
                             }
@@ -3033,10 +2898,7 @@ unsafe extern "system" fn app_wnd_proc(
                             let _ = unsafe {
                                 MessageBoxW(
                                     Some(hwnd),
-                                    PCWSTR(
-                                        wide("EdgeTap settings, logs, and autostart were reset and deleted.\r\n\r\nYou can now delete the portable folder.")
-                                            .as_ptr(),
-                                    ),
+                                    PCWSTR(wide("EdgeTap settings and logs were removed.\r\n\r\nYou can now delete the portable folder.").as_ptr()),
                                     PCWSTR(wide("EdgeTap Reset Complete").as_ptr()),
                                     MB_OK,
                                 )
@@ -3096,12 +2958,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
     unsafe { RegisterClassW(&wc) };
 
     let dpi = unsafe { GetDpiForSystem() }.max(96);
-    // WS_OVERLAPPEDWINDOW provides native Minimize, Maximize/Restore, Close, Snap Layouts, and resize borders.
     let style = WS_OVERLAPPEDWINDOW;
     let (win_w, win_h) = calc_win_size(WIN_W, WIN_H, style, dpi);
     let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-    let title = wide("EdgeTap — Touchpad Edge Customizer");
+    let title = wide("EdgeTap");
 
     let hwnd = match unsafe {
         CreateWindowExW(
@@ -3176,6 +3037,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             v.clear();
         }
     });
+
     // Header chrome
     let pic = mk(
         hwnd,
@@ -3205,22 +3067,22 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd, dpi, "STATIC", "EdgeTap", base, 64, 11, 200, 26, 0, font_title, None,
     );
     let hdr_sub = mk(
-        hwnd, dpi, "STATIC", "", base, 64, 39, 690, 18, 0, font_small, None,
+        hwnd, dpi, "STATIC", "", base, 64, 39, 710, 18, 0, font_small, None,
     );
 
     // Footer chrome
     let status_lbl = mk(
-        hwnd, dpi, "STATIC", "Ready.", base, 20, 602, 510, 20, 0, font_small, None,
+        hwnd, dpi, "STATIC", "Ready.", base, 20, 602, 540, 20, 0, font_small, None,
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Reset...",
+        "Reset",
         base | WS_TABSTOP.0,
-        540,
+        580,
         597,
-        78,
+        76,
         30,
         ID_BTN_RESET,
         font_reg,
@@ -3232,9 +3094,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "BUTTON",
         "Hide to Tray",
         base | WS_TABSTOP.0,
-        626,
+        666,
         597,
-        112,
+        108,
         30,
         ID_BTN_HIDE,
         font_reg,
@@ -3244,11 +3106,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Save && Apply",
+        "Save",
         base | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
-        746,
+        784,
         597,
-        132,
+        94,
         30,
         ID_BTN_SAVE,
         font_bold,
@@ -3257,17 +3119,17 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
 
     let mut pages: [Vec<HWND>; PAGE_COUNT] = Default::default();
 
-    // ===== PAGE 0: OVERVIEW =====
+    // ===== PAGE 0: HOME (Simple & Non-Technical) =====
     let p0 = &mut pages[0];
     mk(
         hwnd,
         dpi,
         "STATIC",
-        "LIVE TOUCHPAD MAP",
+        "YOUR TOUCHPAD",
         hid,
-        236,
+        224,
         152,
-        240,
+        220,
         18,
         0,
         font_bold,
@@ -3277,156 +3139,14 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Mint: Corners  |  Cyan: Vol  |  Amber: Bright",
+        "Green: Corners  ·  Blue: Sound  ·  Orange: Brightness",
         hid,
-        234,
-        353,
+        222,
+        349,
         314,
         16,
         0,
         font_small,
-        Some(p0),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "SYSTEM STATUS",
-        hid,
-        588,
-        152,
-        240,
-        18,
-        0,
-        font_bold,
-        Some(p0),
-    );
-    let ov_status_lines = [
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            588,
-            178,
-            272,
-            18,
-            0,
-            font_small,
-            Some(p0),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            588,
-            201,
-            272,
-            18,
-            0,
-            font_small,
-            Some(p0),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            588,
-            224,
-            272,
-            18,
-            0,
-            font_small,
-            Some(p0),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            588,
-            247,
-            272,
-            18,
-            0,
-            font_small,
-            Some(p0),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            588,
-            270,
-            272,
-            18,
-            0,
-            font_small,
-            Some(p0),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            588,
-            293,
-            272,
-            18,
-            0,
-            font_small,
-            Some(p0),
-        ),
-    ];
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Test Vol",
-        btn_st,
-        588,
-        330,
-        84,
-        28,
-        ID_BTN_TEST_VOL,
-        font_reg,
-        Some(p0),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Test Bri",
-        btn_st,
-        680,
-        330,
-        84,
-        28,
-        ID_BTN_TEST_BRI,
-        font_reg,
-        Some(p0),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Diagnostics",
-        btn_st,
-        772,
-        330,
-        88,
-        28,
-        ID_BTN_DIAG,
-        font_reg,
         Some(p0),
     );
 
@@ -3434,25 +3154,39 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "QUICK CONTROLS & STARTUP",
+        "QUICK CONTROLS",
         hid,
-        238,
-        404,
-        300,
+        576,
+        152,
+        220,
         18,
         0,
         font_bold,
+        Some(p0),
+    );
+    let ov_status = mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "",
+        hid,
+        576,
+        174,
+        286,
+        18,
+        0,
+        font_small,
         Some(p0),
     );
     let chk_enabled_live = mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Enable gestures now (live)",
+        "Turn EdgeTap on",
         chk_st,
-        238,
-        430,
-        270,
+        576,
+        198,
+        280,
         22,
         ID_CHK_ENABLED_LIVE,
         font_reg,
@@ -3462,25 +3196,54 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Pause all gestures (live)",
+        "Pause for now",
         chk_st,
-        238,
-        458,
-        270,
+        576,
+        224,
+        280,
         22,
         ID_CHK_PAUSE_LIVE,
         font_reg,
         Some(p0),
     );
-    let chk_start_enabled = mk(
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Trigger key:",
+        hid,
+        576,
+        257,
+        74,
+        18,
+        0,
+        font_small,
+        Some(p0),
+    );
+    let cmb_act_mod = mk(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        cmb_st,
+        654,
+        252,
+        206,
+        140,
+        0,
+        font_reg,
+        Some(p0),
+    );
+    add_combo_items(cmb_act_mod, &ACTIVATION_MOD_LABELS);
+    let chk_system_osd = mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Start with gestures enabled on launch",
+        "Windows slider bar (Vol / Bri)",
         chk_st,
-        238,
-        486,
-        280,
+        576,
+        284,
+        284,
         22,
         0,
         font_reg,
@@ -3490,13 +3253,112 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Start with Windows (minimized to tray)",
+        "Start with Windows",
         chk_st,
-        540,
-        430,
+        576,
         310,
+        284,
         22,
         ID_CHK_AUTOSTART,
+        font_reg,
+        Some(p0),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Test Sound",
+        btn_st,
+        576,
+        338,
+        102,
+        26,
+        ID_BTN_TEST_VOL,
+        font_reg,
+        Some(p0),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Test Brightness",
+        btn_st,
+        688,
+        338,
+        122,
+        26,
+        ID_BTN_TEST_BRI,
+        font_reg,
+        Some(p0),
+    );
+
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "HOW TO USE  (3 EASY STEPS)",
+        hid,
+        226,
+        402,
+        300,
+        18,
+        0,
+        font_bold,
+        Some(p0),
+    );
+    let guide_step1 = mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "",
+        hid,
+        226,
+        426,
+        634,
+        20,
+        0,
+        font_reg,
+        Some(p0),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "2.  Slide up/down on the Right edge for Volume, or left/right on the Bottom edge for Brightness.",
+        hid,
+        226,
+        450,
+        634,
+        20,
+        0,
+        font_reg,
+        Some(p0),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "3.  Lightly double-tap or triple-tap any corner for quick shortcuts (Mute, Lock PC, Apps).",
+        hid,
+        226,
+        474,
+        634,
+        20,
+        0,
+        font_reg,
+        Some(p0),
+    );
+    let chk_start_enabled = mk(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Turn on at launch",
+        chk_st,
+        226,
+        504,
+        196,
+        22,
+        0,
         font_reg,
         Some(p0),
     );
@@ -3504,11 +3366,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Show floating OSD feedback pill",
+        "Show on-screen bar",
         chk_st,
-        540,
-        458,
-        310,
+        434,
+        504,
+        196,
         22,
         0,
         font_reg,
@@ -3518,11 +3380,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Show tray notifications",
+        "Show tray tips",
         chk_st,
-        540,
-        486,
-        310,
+        642,
+        504,
+        196,
         22,
         0,
         font_reg,
@@ -3532,18 +3394,18 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Hold Alt while sliding/tapping (change in Detection & Rules). Close hides to tray (~2 MB RAM).",
+        "Tip: Closing this window keeps EdgeTap running quietly in the taskbar tray.",
         hid,
-        238,
-        520,
-        622,
+        226,
+        534,
+        630,
         18,
         0,
         font_small,
         Some(p0),
     );
 
-    // ===== PAGE 1: EDGES & SLIDERS =====
+    // ===== PAGE 1: SLIDERS =====
     let p1 = &mut pages[1];
     mk(
         hwnd,
@@ -3551,9 +3413,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "VOLUME SLIDER",
         hid,
-        238,
+        226,
         152,
-        240,
+        220,
         18,
         0,
         font_bold,
@@ -3563,11 +3425,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Enable volume",
+        "Turn on",
         chk_st,
-        238,
-        178,
-        130,
+        226,
+        180,
+        92,
         22,
         ID_CHK_VOL_EN,
         font_reg,
@@ -3577,11 +3439,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Edge:",
+        "Where:",
         hid,
-        384,
-        181,
-        40,
+        330,
+        183,
+        46,
         18,
         0,
         font_small,
@@ -3593,9 +3455,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        424,
-        177,
-        94,
+        378,
+        179,
+        114,
         140,
         ID_CMB_VOL_EDGE,
         font_reg,
@@ -3606,11 +3468,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Axis:",
+        "Direction:",
         hid,
-        536,
-        181,
-        36,
+        510,
+        183,
+        60,
         18,
         0,
         font_small,
@@ -3623,8 +3485,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         cmb_st,
         574,
-        177,
-        100,
+        179,
+        112,
         100,
         0,
         font_reg,
@@ -3635,11 +3497,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Invert direction",
+        "Flip direction",
         chk_st,
-        692,
-        178,
-        160,
+        704,
+        180,
+        146,
         22,
         0,
         font_reg,
@@ -3650,11 +3512,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "%/pad:",
+        "Speed (%):",
         hid,
-        238,
-        222,
-        46,
+        226,
+        224,
+        68,
         18,
         0,
         font_small,
@@ -3666,8 +3528,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "66",
         ed_st,
-        286,
-        219,
+        296,
+        221,
         58,
         24,
         0,
@@ -3680,9 +3542,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "Min %:",
         hid,
-        360,
-        222,
-        44,
+        376,
+        224,
+        46,
         18,
         0,
         font_small,
@@ -3694,9 +3556,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "0",
         ed_st,
-        408,
-        219,
-        50,
+        424,
+        221,
+        52,
         24,
         0,
         font_reg,
@@ -3708,9 +3570,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "Max %:",
         hid,
-        472,
-        222,
-        46,
+        496,
+        224,
+        48,
         18,
         0,
         font_small,
@@ -3722,37 +3584,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "100",
         ed_st,
-        520,
-        219,
-        50,
-        24,
-        0,
-        font_reg,
-        Some(p1),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Rate Hz:",
-        hid,
-        584,
-        222,
+        546,
+        221,
         52,
-        18,
-        0,
-        font_small,
-        Some(p1),
-    );
-    let ed_vol_hz = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        640,
-        219,
-        48,
         24,
         0,
         font_reg,
@@ -3762,11 +3596,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Test Volume",
+        "Test Sound",
         btn_st,
-        742,
-        217,
-        114,
+        736,
+        219,
+        120,
         28,
         ID_BTN_TEST_VOL,
         font_reg,
@@ -3779,9 +3613,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "BRIGHTNESS SLIDER",
         hid,
-        238,
-        294,
-        260,
+        226,
+        292,
+        220,
         18,
         0,
         font_bold,
@@ -3791,11 +3625,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Enable brightness",
+        "Turn on",
         chk_st,
-        238,
+        226,
         320,
-        138,
+        92,
         22,
         ID_CHK_BRI_EN,
         font_reg,
@@ -3805,11 +3639,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Edge:",
+        "Where:",
         hid,
-        384,
+        330,
         323,
-        40,
+        46,
         18,
         0,
         font_small,
@@ -3821,9 +3655,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        424,
+        378,
         319,
-        94,
+        114,
         140,
         ID_CMB_BRI_EDGE,
         font_reg,
@@ -3834,11 +3668,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Axis:",
+        "Direction:",
         hid,
-        536,
+        510,
         323,
-        36,
+        60,
         18,
         0,
         font_small,
@@ -3852,7 +3686,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         cmb_st,
         574,
         319,
-        100,
+        112,
         100,
         0,
         font_reg,
@@ -3863,11 +3697,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Invert direction",
+        "Flip direction",
         chk_st,
-        692,
+        704,
         320,
-        160,
+        146,
         22,
         0,
         font_reg,
@@ -3878,11 +3712,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "%/pad:",
+        "Speed (%):",
         hid,
-        238,
+        226,
         364,
-        46,
+        68,
         18,
         0,
         font_small,
@@ -3894,7 +3728,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "66",
         ed_st,
-        286,
+        296,
         361,
         58,
         24,
@@ -3908,9 +3742,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "Min %:",
         hid,
-        360,
+        376,
         364,
-        44,
+        46,
         18,
         0,
         font_small,
@@ -3922,9 +3756,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "0",
         ed_st,
-        408,
+        424,
         361,
-        50,
+        52,
         24,
         0,
         font_reg,
@@ -3936,9 +3770,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "Max %:",
         hid,
-        472,
+        496,
         364,
-        46,
+        48,
         18,
         0,
         font_small,
@@ -3950,37 +3784,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "100",
         ed_st,
-        520,
+        546,
         361,
-        50,
-        24,
-        0,
-        font_reg,
-        Some(p1),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Rate Hz:",
-        hid,
-        584,
-        364,
         52,
-        18,
-        0,
-        font_small,
-        Some(p1),
-    );
-    let ed_bri_hz = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "8",
-        ed_st,
-        640,
-        361,
-        48,
         24,
         0,
         font_reg,
@@ -3992,9 +3798,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "BUTTON",
         "Test Brightness",
         btn_st,
-        742,
+        736,
         359,
-        114,
+        120,
         28,
         ID_BTN_TEST_BRI,
         font_reg,
@@ -4005,55 +3811,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Backend:",
+        "EXTRA EDGES  (OPTIONAL)",
         hid,
-        238,
-        404,
-        58,
-        18,
-        0,
-        font_small,
-        Some(p1),
-    );
-    let cmb_bri_backend = mk(
-        hwnd,
-        dpi,
-        "COMBOBOX",
-        "",
-        cmb_st,
-        298,
-        400,
-        186,
-        100,
-        0,
-        font_reg,
-        Some(p1),
-    );
-    add_combo_items(cmb_bri_backend, &["WMI Internal Panel", "Disabled"]);
-    let chk_bri_dxva2 = mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Allow optional DXVA2 external monitor probe",
-        chk_st,
-        504,
-        402,
-        352,
-        22,
-        0,
-        font_reg,
-        Some(p1),
-    );
-
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "EXTRA EDGES (LEFT & TOP)",
-        hid,
-        238,
-        462,
-        300,
+        226,
+        434,
+        280,
         18,
         0,
         font_bold,
@@ -4065,8 +3827,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "Left Edge:",
         hid,
-        238,
-        492,
+        226,
+        466,
         68,
         18,
         0,
@@ -4079,9 +3841,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        308,
-        488,
-        160,
+        298,
+        462,
+        168,
         190,
         ID_CMB_LEFT_ACT,
         font_reg,
@@ -4092,11 +3854,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Invert Left",
+        "Flip direction",
         chk_st,
-        482,
-        490,
-        104,
+        484,
+        464,
+        128,
         22,
         0,
         font_reg,
@@ -4106,11 +3868,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Step % (scroll/tab/seek):",
+        "Step size (%):",
         hid,
-        604,
-        492,
-        152,
+        646,
+        466,
+        86,
         18,
         0,
         font_small,
@@ -4122,8 +3884,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "6.0",
         ed_st,
-        762,
-        489,
+        736,
+        463,
         58,
         24,
         0,
@@ -4137,8 +3899,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "Top Edge:",
         hid,
-        238,
-        528,
+        226,
+        506,
         68,
         18,
         0,
@@ -4151,9 +3913,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        308,
-        524,
-        160,
+        298,
+        502,
+        168,
         190,
         ID_CMB_TOP_ACT,
         font_reg,
@@ -4164,233 +3926,46 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Invert Top",
+        "Flip direction",
         chk_st,
-        482,
-        526,
-        104,
+        484,
+        504,
+        128,
         22,
         0,
         font_reg,
         Some(p1),
     );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Used for Scroll, Tabs, and Seek.",
+        hid,
+        646,
+        506,
+        210,
+        18,
+        0,
+        font_small,
+        Some(p1),
+    );
 
-    // ===== PAGE 2: ZONES & PREVIEW =====
+    // ===== PAGE 2: CORNERS =====
     let p2 = &mut pages[2];
     mk(
         hwnd,
         dpi,
         "STATIC",
-        "EDGE & CORNER ZONE RATIOS (%)",
+        "PICK A CORNER SHORTCUT  (click any row)",
         hid,
-        238,
-        444,
-        300,
-        18,
-        0,
-        font_bold,
-        Some(p2),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Left Edge %",
-        hid,
-        238,
-        474,
-        88,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-    let ed_left = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        330,
-        471,
-        64,
-        24,
-        ID_ED_LEFT,
-        font_reg,
-        Some(p2),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Top Edge %",
-        hid,
-        446,
-        474,
-        84,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-    let ed_top = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        536,
-        471,
-        64,
-        24,
-        ID_ED_TOP,
-        font_reg,
-        Some(p2),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Right Edge %",
-        hid,
-        654,
-        474,
-        88,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-    let ed_right = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        748,
-        471,
-        64,
-        24,
-        ID_ED_RIGHT,
-        font_reg,
-        Some(p2),
-    );
-
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Bottom Edge %",
-        hid,
-        238,
-        509,
-        90,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-    let ed_bottom = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        330,
-        506,
-        64,
-        24,
-        ID_ED_BOTTOM,
-        font_reg,
-        Some(p2),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Corner Width %",
-        hid,
-        446,
-        509,
-        88,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-    let ed_corner_w = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "18",
-        ed_st,
-        536,
-        506,
-        64,
-        24,
-        ID_ED_CORNER_W,
-        font_reg,
-        Some(p2),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Corner Height %",
-        hid,
-        654,
-        509,
-        92,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-    let ed_corner_h = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "18",
-        ed_st,
-        748,
-        506,
-        64,
-        24,
-        ID_ED_CORNER_H,
-        font_reg,
-        Some(p2),
-    );
-
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Valid edges: 3–35%  |  Corners: 6–35% (corners take strict priority over strips; 2 × Corner < 90%).",
-        hid,
-        238,
-        538,
-        620,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-
-    // ===== PAGE 3: CORNER ACTIONS =====
-    let p3 = &mut pages[3];
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "ALL 8 CORNER TAP SLOTS  (click a row to customize)",
-        hid,
-        238,
+        226,
         152,
-        460,
+        420,
         18,
         0,
         font_bold,
-        Some(p3),
+        Some(p2),
     );
     let lst_slots = mk(
         hwnd,
@@ -4398,13 +3973,13 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "LISTBOX",
         "",
         hid | WS_TABSTOP.0 | WS_BORDER.0 | WS_VSCROLL.0 | LBS_NOTIFY as u32 | LBS_USETABSTOPS,
-        236,
+        224,
         175,
-        624,
+        636,
         154,
         ID_LST_SLOTS,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
     let tabs: [i32; 2] = [66, 134];
     unsafe {
@@ -4415,33 +3990,34 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             Some(LPARAM(tabs.as_ptr() as isize)),
         );
     }
+
     let lbl_slot_editing = mk(
         hwnd,
         dpi,
         "STATIC",
         "Editing: Top-Left — Double Tap",
         hid,
-        238,
+        226,
         368,
         420,
         18,
         0,
         font_bold,
-        Some(p3),
+        Some(p2),
     );
     mk(
         hwnd,
         dpi,
         "STATIC",
-        "Action Type:",
+        "Do this:",
         hid,
-        238,
+        226,
         400,
-        80,
+        74,
         18,
         0,
         font_small,
-        Some(p3),
+        Some(p2),
     );
     let cmb_act_type = mk(
         hwnd,
@@ -4449,43 +4025,43 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        322,
+        304,
         396,
-        260,
+        268,
         220,
         ID_CMB_ACT_TYPE,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
     add_combo_items(cmb_act_type, &ACT_TYPE_LABELS);
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Test Action",
+        "Try It",
         btn_st,
-        744,
+        746,
         394,
         114,
         28,
         ID_BTN_TEST_SLOT,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
 
     let lbl_hotkey = mk(
         hwnd,
         dpi,
         "STATIC",
-        "Hotkey:",
+        "Shortcut:",
         hid,
-        238,
+        226,
         439,
-        80,
+        74,
         18,
         0,
         font_small,
-        Some(p3),
+        Some(p2),
     );
     let cmb_hotkey = mk(
         hwnd,
@@ -4493,13 +4069,13 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        322,
+        304,
         435,
-        310,
+        326,
         250,
         0,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
     for p in HotkeyPreset::ALL {
         let lw = wide(hotkey_label(p));
@@ -4517,15 +4093,15 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Executable:",
+        "App:",
         hid,
-        238,
+        226,
         439,
-        80,
+        74,
         18,
         0,
         font_small,
-        Some(p3),
+        Some(p2),
     );
     let ed_exe = mk(
         hwnd,
@@ -4533,41 +4109,41 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "",
         ed_st,
-        322,
+        304,
         435,
-        426,
+        438,
         25,
         0,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
     let btn_browse_app = mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Browse...",
+        "Choose...",
         btn_st,
-        758,
+        752,
         434,
-        100,
+        108,
         27,
         ID_BTN_BROWSE_APP,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
     let lbl_args = mk(
         hwnd,
         dpi,
         "STATIC",
-        "Arguments:",
+        "Options:",
         hid,
-        238,
+        226,
         475,
-        80,
+        74,
         18,
         0,
         font_small,
-        Some(p3),
+        Some(p2),
     );
     let ed_args = mk(
         hwnd,
@@ -4575,28 +4151,28 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "",
         ed_st,
-        322,
+        304,
         471,
-        536,
+        556,
         25,
         0,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
 
     let lbl_url = mk(
         hwnd,
         dpi,
         "STATIC",
-        "URL:",
+        "Website:",
         hid,
-        238,
+        226,
         439,
-        80,
+        74,
         18,
         0,
         font_small,
-        Some(p3),
+        Some(p2),
     );
     let ed_url = mk(
         hwnd,
@@ -4604,13 +4180,13 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "",
         ed_st,
-        322,
+        304,
         435,
-        536,
+        556,
         25,
         0,
         font_reg,
-        Some(p3),
+        Some(p2),
     );
     let lbl_act_hint = mk(
         hwnd,
@@ -4618,54 +4194,254 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "",
         hid,
-        322,
+        304,
         502,
-        536,
+        556,
         18,
         0,
         font_small,
-        Some(p3),
+        Some(p2),
     );
 
     mk(
         hwnd,
         dpi,
         "STATIC",
-        "Use light finger taps (physical clickpad clicks pass through as mouse clicks).",
+        "Use light finger taps (normal corner clicking still works like a mouse).",
         hid,
-        238,
+        226,
         530,
-        490,
+        500,
         18,
         0,
         font_small,
-        Some(p3),
+        Some(p2),
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Apply to Slot",
+        "Save Slot",
         btn_st,
-        744,
+        746,
         524,
         114,
         28,
         ID_BTN_APPLY_SLOT,
         font_bold,
+        Some(p2),
+    );
+
+    // ===== PAGE 3: ZONES =====
+    let p3 = &mut pages[3];
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "ZONE SIZES  (% OF TOUCHPAD)",
+        hid,
+        226,
+        444,
+        300,
+        18,
+        0,
+        font_bold,
+        Some(p3),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Left edge %",
+        hid,
+        226,
+        474,
+        86,
+        18,
+        0,
+        font_small,
+        Some(p3),
+    );
+    let ed_left = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "12",
+        ed_st,
+        316,
+        471,
+        64,
+        24,
+        ID_ED_LEFT,
+        font_reg,
+        Some(p3),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Top edge %",
+        hid,
+        436,
+        474,
+        84,
+        18,
+        0,
+        font_small,
+        Some(p3),
+    );
+    let ed_top = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "12",
+        ed_st,
+        526,
+        471,
+        64,
+        24,
+        ID_ED_TOP,
+        font_reg,
+        Some(p3),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Right edge %",
+        hid,
+        648,
+        474,
+        88,
+        18,
+        0,
+        font_small,
+        Some(p3),
+    );
+    let ed_right = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "12",
+        ed_st,
+        742,
+        471,
+        64,
+        24,
+        ID_ED_RIGHT,
+        font_reg,
         Some(p3),
     );
 
-    // ===== PAGE 4: DETECTION & RULES =====
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Bottom edge %",
+        hid,
+        226,
+        509,
+        90,
+        18,
+        0,
+        font_small,
+        Some(p3),
+    );
+    let ed_bottom = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "12",
+        ed_st,
+        316,
+        506,
+        64,
+        24,
+        ID_ED_BOTTOM,
+        font_reg,
+        Some(p3),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Corner width %",
+        hid,
+        436,
+        509,
+        88,
+        18,
+        0,
+        font_small,
+        Some(p3),
+    );
+    let ed_corner_w = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "18",
+        ed_st,
+        526,
+        506,
+        64,
+        24,
+        ID_ED_CORNER_W,
+        font_reg,
+        Some(p3),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Corner height %",
+        hid,
+        648,
+        509,
+        92,
+        18,
+        0,
+        font_small,
+        Some(p3),
+    );
+    let ed_corner_h = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "18",
+        ed_st,
+        742,
+        506,
+        64,
+        24,
+        ID_ED_CORNER_H,
+        font_reg,
+        Some(p3),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Tip: Use larger numbers if edges feel hard to hit (edges 3–35%, corners 6–35%).",
+        hid,
+        226,
+        538,
+        630,
+        18,
+        0,
+        font_small,
+        Some(p3),
+    );
+
+    // ===== PAGE 4: ADVANCED (100% of power-user fields & tools) =====
     let p4 = &mut pages[4];
     mk(
         hwnd,
         dpi,
         "STATIC",
-        "INPUT MODE & SAFETY",
+        "DETECTION & BACKENDS",
         hid,
-        238,
-        152,
+        224,
+        150,
         260,
         18,
         0,
@@ -4676,11 +4452,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Input Mode:",
+        "Input mode:",
         hid,
-        238,
-        181,
-        78,
+        224,
+        176,
+        74,
         18,
         0,
         font_small,
@@ -4692,9 +4468,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        320,
-        177,
-        268,
+        302,
+        172,
+        254,
         170,
         0,
         font_reg,
@@ -4705,11 +4481,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Pause Key:",
+        "Pause key:",
         hid,
-        606,
-        181,
-        72,
+        570,
+        176,
+        70,
         18,
         0,
         font_small,
@@ -4721,66 +4497,124 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        682,
-        177,
-        174,
+        644,
+        172,
+        214,
         120,
         0,
         font_reg,
         Some(p4),
     );
     add_combo_items(cmb_pause_hk, &PAUSE_HOTKEY_LABELS);
+
     mk(
         hwnd,
         dpi,
         "STATIC",
-        "Activation:",
+        "Brightness:",
         hid,
-        238,
-        214,
-        78,
+        224,
+        208,
+        74,
         18,
         0,
         font_small,
         Some(p4),
     );
-    let cmb_act_mod = mk(
+    let cmb_bri_backend = mk(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        320,
-        210,
-        210,
-        140,
+        302,
+        204,
+        162,
+        100,
         0,
         font_reg,
         Some(p4),
     );
-    add_combo_items(cmb_act_mod, &ACTIVATION_MOD_LABELS);
-    let chk_system_osd = mk(
+    add_combo_items(cmb_bri_backend, &["WMI Internal", "Disabled"]);
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Vol Hz:",
+        hid,
+        476,
+        208,
+        46,
+        18,
+        0,
+        font_small,
+        Some(p4),
+    );
+    let ed_vol_hz = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "12",
+        ed_st,
+        526,
+        205,
+        44,
+        23,
+        0,
+        font_reg,
+        Some(p4),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Bri Hz:",
+        hid,
+        584,
+        208,
+        44,
+        18,
+        0,
+        font_small,
+        Some(p4),
+    );
+    let ed_bri_hz = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "8",
+        ed_st,
+        632,
+        205,
+        44,
+        23,
+        0,
+        font_reg,
+        Some(p4),
+    );
+    let chk_bri_dxva2 = mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Use Windows system slider bar (Vol / Bri)",
+        "Allow DXVA2 probe",
         chk_st,
-        550,
-        212,
-        314,
+        690,
+        206,
+        170,
         22,
         0,
         font_reg,
         Some(p4),
     );
+
     let chk_auto_fb = mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Auto screen-edge fallback if no PTP device",
+        "Auto screen-edge fallback if no touchpad",
         chk_st,
-        238,
-        242,
+        224,
+        237,
         300,
         22,
         0,
@@ -4791,11 +4625,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Auto-pause in fullscreen games / presentations",
+        "Pause automatically in fullscreen apps",
         chk_st,
-        550,
-        242,
-        314,
+        540,
+        237,
+        318,
         22,
         0,
         font_reg,
@@ -4806,11 +4640,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "GESTURE RECOGNITION TUNING",
+        "SENSITIVITY & TAP TIMING",
         hid,
-        238,
-        294,
-        300,
+        224,
+        285,
+        280,
         18,
         0,
         font_bold,
@@ -4820,11 +4654,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Deadzone %",
+        "Deadzone%",
         hid,
-        238,
-        323,
-        74,
+        224,
+        311,
+        70,
         18,
         0,
         font_small,
@@ -4836,10 +4670,10 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "3.0",
         ed_st,
-        316,
-        320,
-        56,
-        24,
+        298,
+        308,
+        50,
+        23,
         0,
         font_reg,
         Some(p4),
@@ -4848,11 +4682,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Tap max ms",
+        "Tap ms",
         hid,
-        392,
-        323,
-        74,
+        362,
+        311,
+        44,
         18,
         0,
         font_small,
@@ -4864,10 +4698,10 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "250",
         ed_st,
-        470,
-        320,
-        56,
-        24,
+        408,
+        308,
+        50,
+        23,
         0,
         font_reg,
         Some(p4),
@@ -4876,11 +4710,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Tap gap ms",
+        "Gap ms",
         hid,
-        546,
-        323,
-        72,
+        472,
+        311,
+        48,
         18,
         0,
         font_small,
@@ -4892,10 +4726,10 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "350",
         ed_st,
-        622,
-        320,
-        56,
-        24,
+        522,
+        308,
+        50,
+        23,
         0,
         font_reg,
         Some(p4),
@@ -4904,11 +4738,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Drift %",
+        "Drift%",
         hid,
-        700,
-        323,
-        46,
+        586,
+        311,
+        44,
         18,
         0,
         font_small,
@@ -4918,26 +4752,25 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "EDIT",
-        "2.0",
+        "4.0",
         ed_st,
-        750,
-        320,
-        56,
-        24,
+        632,
+        308,
+        50,
+        23,
         0,
         font_reg,
         Some(p4),
     );
-
     mk(
         hwnd,
         dpi,
         "STATIC",
-        "Debounce ms",
+        "Debounce",
         hid,
-        238,
-        360,
-        78,
+        696,
+        311,
+        60,
         18,
         0,
         font_small,
@@ -4949,23 +4782,24 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "250",
         ed_st,
-        316,
-        357,
-        56,
-        24,
+        758,
+        308,
+        50,
+        23,
         0,
         font_reg,
         Some(p4),
     );
+
     let chk_exact_count = mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Exact tap count (Double waits for Triple)",
+        "Exact tap count (wait for 3rd)",
         chk_st,
-        392,
-        358,
-        266,
+        224,
+        340,
+        258,
         22,
         0,
         font_reg,
@@ -4975,11 +4809,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Cancel on multi-finger",
+        "Cancel on 2+ fingers",
         chk_st,
-        668,
-        358,
-        190,
+        490,
+        340,
+        186,
         22,
         0,
         font_reg,
@@ -4989,14 +4823,28 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Palm rejection (require confident Precision Touchpad contacts)",
+        "Palm rejection",
         chk_st,
-        238,
-        392,
-        460,
+        684,
+        340,
+        174,
         22,
         0,
         font_reg,
+        Some(p4),
+    );
+    let sys_info_line = mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "",
+        hid,
+        224,
+        369,
+        636,
+        18,
+        0,
+        font_small,
         Some(p4),
     );
 
@@ -5004,11 +4852,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "EXCLUSIONS & ALLOWED URL SCHEMES",
+        "EXCLUSIONS, TOOLS & UNINSTALL",
         hid,
-        238,
-        450,
-        360,
+        224,
+        415,
+        320,
         18,
         0,
         font_bold,
@@ -5018,12 +4866,12 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Excluded apps (comma or newline separated, e.g. game.exe):",
+        "Ignore these apps (e.g. game.exe):",
         hid,
-        238,
-        474,
-        360,
-        18,
+        224,
+        437,
+        310,
+        16,
         0,
         font_small,
         Some(p4),
@@ -5038,10 +4886,10 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             | WS_VSCROLL.0
             | ES_MULTILINE as u32
             | ES_WANTRETURN as u32,
-        238,
-        495,
-        356,
-        54,
+        224,
+        456,
+        316,
+        48,
         0,
         font_reg,
         Some(p4),
@@ -5050,12 +4898,12 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Extra URL schemes (beyond http/https):",
+        "Extra link types (beyond http/https):",
         hid,
-        616,
-        474,
-        244,
-        18,
+        556,
+        437,
+        300,
+        16,
         0,
         font_small,
         Some(p4),
@@ -5066,9 +4914,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "EDIT",
         "",
         ed_st,
-        616,
-        495,
-        242,
+        556,
+        456,
+        302,
         24,
         0,
         font_reg,
@@ -5080,300 +4928,112 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "STATIC",
         "e.g. slack, mailto (never logged).",
         hid,
-        616,
-        526,
-        246,
-        22,
+        556,
+        485,
+        302,
+        18,
         0,
         font_small,
         Some(p4),
     );
 
-    // ===== PAGE 5: SYSTEM & TOOLS =====
-    let p5 = &mut pages[5];
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "HARDWARE & DIAGNOSTICS SUMMARY",
-        hid,
-        238,
-        152,
-        340,
-        18,
-        0,
-        font_bold,
-        Some(p5),
-    );
-    let sys_info_lines = [
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            238,
-            178,
-            620,
-            18,
-            0,
-            font_small,
-            Some(p5),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            238,
-            198,
-            620,
-            18,
-            0,
-            font_small,
-            Some(p5),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            238,
-            218,
-            620,
-            18,
-            0,
-            font_small,
-            Some(p5),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            238,
-            238,
-            620,
-            18,
-            0,
-            font_small,
-            Some(p5),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            238,
-            258,
-            620,
-            18,
-            0,
-            font_small,
-            Some(p5),
-        ),
-        mk(
-            hwnd,
-            dpi,
-            "STATIC",
-            "",
-            hid,
-            238,
-            278,
-            620,
-            18,
-            0,
-            font_small,
-            Some(p5),
-        ),
-    ];
-
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "TOOLS & MAINTENANCE",
-        hid,
-        238,
-        322,
-        280,
-        18,
-        0,
-        font_bold,
-        Some(p5),
-    );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Run Diagnostics",
+        "Diagnostics",
         btn_st,
-        238,
-        348,
-        146,
-        29,
+        224,
+        518,
+        92,
+        28,
         ID_BTN_DIAG,
         font_reg,
-        Some(p5),
+        Some(p4),
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Probe DXVA2 Monitors",
+        "DXVA2",
         btn_st,
-        396,
-        348,
-        166,
-        29,
+        324,
+        518,
+        72,
+        28,
         ID_BTN_DIAG_DXVA2,
         font_reg,
-        Some(p5),
+        Some(p4),
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Edit config.toml",
+        "Config File",
         btn_st,
-        574,
-        348,
-        134,
-        29,
+        404,
+        518,
+        92,
+        28,
         ID_BTN_OPEN_TOML,
         font_reg,
-        Some(p5),
+        Some(p4),
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Open Folder",
+        "Folder",
         btn_st,
-        720,
-        348,
-        136,
-        29,
+        504,
+        518,
+        68,
+        28,
         ID_BTN_OPEN_FOLDER,
         font_reg,
-        Some(p5),
+        Some(p4),
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Reset to Defaults...",
+        "Reset All",
         btn_st,
-        238,
-        386,
-        156,
-        29,
+        580,
+        518,
+        82,
+        28,
         ID_BTN_RESET,
         font_reg,
-        Some(p5),
+        Some(p4),
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Exit EdgeTap",
+        "Quit",
         btn_st,
-        406,
-        386,
-        134,
-        29,
+        670,
+        518,
+        64,
+        28,
         ID_BTN_EXIT_APP,
         font_reg,
-        Some(p5),
+        Some(p4),
     );
     mk(
         hwnd,
         dpi,
         "BUTTON",
-        "Uninstall EdgeTap...",
+        "Uninstall...",
         btn_st,
-        552,
-        386,
-        156,
-        29,
+        742,
+        518,
+        116,
+        28,
         ID_BTN_UNINSTALL_APP,
         font_reg,
-        Some(p5),
-    );
-
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "QUICK GUIDE & PRIVACY",
-        hid,
-        238,
-        450,
-        280,
-        18,
-        0,
-        font_bold,
-        Some(p5),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "• Hold Alt (default) and slide Right / Bottom edges for Volume & Brightness (native/Win11-style bar).",
-        hid,
-        238,
-        476,
-        622,
-        18,
-        0,
-        font_small,
-        Some(p5),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "• Double-tap or triple-tap any corner for mute, mic mute, lock PC, hotkeys, apps, or URLs.",
-        hid,
-        238,
-        496,
-        622,
-        18,
-        0,
-        font_small,
-        Some(p5),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "• Use ptp_probe.exe --interactive --seconds 30 in the install folder to test raw touchpad packets.",
-        hid,
-        238,
-        516,
-        622,
-        18,
-        0,
-        font_small,
-        Some(p5),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "• 100% local & private: zero telemetry, zero networking, zero keystroke or window-title logging.",
-        hid,
-        238,
-        536,
-        622,
-        18,
-        0,
-        font_small,
-        Some(p5),
+        Some(p4),
     );
 
     let layout = CREATING_LAYOUT.with(|c| {
@@ -5408,13 +5068,16 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             font_small,
             hdr_sub,
             status_lbl,
-            ov_status_lines,
+            ov_status,
             chk_enabled_live,
             chk_pause_live,
-            chk_start_enabled,
+            cmb_act_mod,
+            chk_system_osd,
             chk_autostart,
+            chk_start_enabled,
             chk_show_osd,
             chk_show_notifs,
+            guide_step1,
             chk_vol_en,
             cmb_vol_edge,
             cmb_vol_axis,
@@ -5422,7 +5085,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             ed_vol_sens,
             ed_vol_min,
             ed_vol_max,
-            ed_vol_hz,
             chk_bri_en,
             cmb_bri_edge,
             cmb_bri_axis,
@@ -5430,20 +5092,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             ed_bri_sens,
             ed_bri_min,
             ed_bri_max,
-            ed_bri_hz,
-            cmb_bri_backend,
-            chk_bri_dxva2,
             cmb_left_act,
             chk_left_inv,
             cmb_top_act,
             chk_top_inv,
             ed_step_ratio,
-            ed_left,
-            ed_top,
-            ed_right,
-            ed_bottom,
-            ed_corner_w,
-            ed_corner_h,
             lst_slots,
             lbl_slot_editing,
             cmb_act_type,
@@ -5457,10 +5110,18 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             lbl_url,
             ed_url,
             lbl_act_hint,
+            ed_left,
+            ed_top,
+            ed_right,
+            ed_bottom,
+            ed_corner_w,
+            ed_corner_h,
             cmb_mode,
             cmb_pause_hk,
-            cmb_act_mod,
-            chk_system_osd,
+            cmb_bri_backend,
+            ed_vol_hz,
+            ed_bri_hz,
+            chk_bri_dxva2,
             chk_auto_fb,
             chk_fullscreen,
             ed_deadzone,
@@ -5471,9 +5132,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             chk_exact_count,
             chk_cancel_multi,
             chk_palm_reject,
+            sys_info_line,
             ed_excluded,
             ed_schemes,
-            sys_info_lines,
             prev_left: init_cfg.zones.left_edge_ratio,
             prev_top: init_cfg.zones.top_edge_ratio,
             prev_right: init_cfg.zones.right_edge_ratio,
