@@ -6,6 +6,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
@@ -402,6 +405,7 @@ pub struct AppController {
     config: Mutex<EdgeTapConfig>,
     shared_engine_cfg: Arc<Mutex<(EdgeTapConfig, bool)>>,
     logger: LocalLogger,
+    epoch: Instant,
     enabled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     dropped_counter: Arc<AtomicU64>,
@@ -450,6 +454,7 @@ impl AppController {
         let brightness_lazy = Arc::new(LazyWmiBrightness::new());
         let brightness: Option<Arc<dyn BrightnessControl>> = Some(brightness_lazy.clone());
 
+        let epoch = Instant::now();
         let enabled = Arc::new(AtomicBool::new(cfg.app.start_enabled));
         let paused = Arc::new(AtomicBool::new(false));
         let dropped_counter = Arc::new(AtomicU64::new(0));
@@ -497,6 +502,7 @@ impl AppController {
                     gesture_worker_loop(
                         event_rx,
                         engine_cfg_ref,
+                        epoch,
                         eng_enabled,
                         eng_paused,
                         eng_vol,
@@ -516,6 +522,7 @@ impl AppController {
             config: Mutex::new(cfg.clone()),
             shared_engine_cfg,
             logger,
+            epoch,
             enabled,
             paused,
             dropped_counter,
@@ -885,7 +892,7 @@ impl AppController {
         {
             InputMode::Disabled => (None, ActiveInputStatus::disabled("Disabled in settings")),
             InputMode::PtpRawInput => {
-                let mut a = RawInputPtpAdapter::new();
+                let mut a = RawInputPtpAdapter::with_epoch(self.epoch);
                 match a.start(self.event_tx.clone()) {
                     Ok(()) => {
                         let caps = a.capabilities();
@@ -905,7 +912,7 @@ impl AppController {
                 }
             }
             InputMode::PtpWmPointer => {
-                let mut a = WmPointerPtpAdapter::new();
+                let mut a = WmPointerPtpAdapter::with_epoch(self.epoch);
                 match a.start(self.event_tx.clone()) {
                     Ok(()) => {
                         let caps = a.capabilities();
@@ -925,7 +932,7 @@ impl AppController {
                 }
             }
             InputMode::ScreenEdgeFallback => {
-                let mut a = MouseHookScreenEdgeAdapter::new();
+                let mut a = MouseHookScreenEdgeAdapter::with_epoch(self.epoch);
                 match a.start(self.event_tx.clone()) {
                     Ok(()) => {
                         let caps = a.capabilities();
@@ -945,7 +952,7 @@ impl AppController {
                 }
             }
             InputMode::PtpPreferred => {
-                let mut raw = RawInputPtpAdapter::new();
+                let mut raw = RawInputPtpAdapter::with_epoch(self.epoch);
                 let raw_err = if raw.has_device() {
                     match raw.start(self.event_tx.clone()) {
                         Ok(()) => {
@@ -973,7 +980,7 @@ impl AppController {
                     None
                 };
                 if allow_screen_edge_auto_fallback {
-                    let mut fallback = MouseHookScreenEdgeAdapter::new();
+                    let mut fallback = MouseHookScreenEdgeAdapter::with_epoch(self.epoch);
                     match fallback.start(self.event_tx.clone()) {
                         Ok(()) => {
                             let caps = fallback.capabilities();
@@ -1038,6 +1045,7 @@ impl AppController {
 fn gesture_worker_loop(
     rx: mpsc::Receiver<InputEvent>,
     cfg_state: Arc<Mutex<(EdgeTapConfig, bool)>>,
+    epoch: Instant,
     enabled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     volume: Option<Arc<dyn VolumeControl>>,
@@ -1046,7 +1054,6 @@ fn gesture_worker_loop(
     dropped_actions: Arc<AtomicU64>,
     logger: LocalLogger,
 ) {
-    let epoch = Instant::now();
     let (mut cur_cfg, init_screen) = cfg_state.lock().unwrap_or_else(|p| p.into_inner()).clone();
     let mut zones = crate::gesture::ZoneMap::from(&cur_cfg.zones);
     let mut engine = GestureEngine::new(cur_cfg.clone(), init_screen);
@@ -1300,6 +1307,9 @@ fn action_worker_loop(
     logger: LocalLogger,
     osd_hook: Arc<Mutex<Option<OsdHook>>>,
 ) {
+    // Initialize STA COM on the action worker so ShellExecuteW URL/protocol actions succeed reliably.
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let need_com_uninit = com_hr.is_ok();
     let send_osd = |cfg: &EdgeTapConfig, label: String, percent: Option<u8>, accent_rgb: u32| {
         if !cfg.app.show_osd {
             return;
@@ -1450,5 +1460,8 @@ fn action_worker_loop(
                 }
             }
         }
+    }
+    if need_com_uninit {
+        unsafe { CoUninitialize() };
     }
 }

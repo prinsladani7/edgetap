@@ -555,13 +555,37 @@ mod win_setup {
         })
     }
 
-    /// Stop any running `edgetap.exe` silently (CREATE_NO_WINDOW prevents black console flash!).
+    /// Stop any running `edgetap.exe` or `ptp_probe.exe` silently (CREATE_NO_WINDOW prevents console flashes!).
     fn stop_running_edgetap() {
-        let _ = Command::new("taskkill.exe")
-            .args(["/F", "/IM", "edgetap.exe"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        thread::sleep(std::time::Duration::from_millis(250));
+        for img in ["edgetap.exe", "ptp_probe.exe"] {
+            let _ = Command::new("taskkill.exe")
+                .args(["/F", "/IM", img])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        thread::sleep(std::time::Duration::from_millis(350));
+    }
+
+    fn remove_dir_all_with_retry(path: &Path, attempts: u32) -> Result<(), std::io::Error> {
+        let mut last_err = None;
+        for i in 0..attempts {
+            if !path.exists() {
+                return Ok(());
+            }
+            match fs::remove_dir_all(path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    if i + 1 < attempts {
+                        thread::sleep(std::time::Duration::from_millis(150));
+                    }
+                }
+            }
+        }
+        match last_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     fn create_shortcut(
@@ -705,7 +729,10 @@ mod win_setup {
             set_reg_sz(
                 hkey,
                 "QuietUninstallString",
-                &format!("\"{}\" --uninstall --silent", uninstall_exe.display()),
+                &format!(
+                    "\"{}\" --uninstall --silent --delete-settings",
+                    uninstall_exe.display()
+                ),
             )?;
             set_reg_sz(hkey, "URLInfoAbout", REPO_URL)?;
             set_reg_dword(hkey, "EstimatedSize", size_kb)?;
@@ -734,6 +761,24 @@ mod win_setup {
             let child_w = wide("EdgeTap");
             let _ = unsafe { RegDeleteKeyW(hkey, PCWSTR(child_w.as_ptr())) };
             let _ = unsafe { RegCloseKey(hkey) };
+        }
+        // Clean up any optional per-user software settings key if present.
+        let sw_w = wide("Software");
+        let mut sw_key = Default::default();
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(sw_w.as_ptr()),
+                Some(0),
+                KEY_SET_VALUE,
+                &mut sw_key,
+            )
+        }
+        .is_ok()
+        {
+            let child_w = wide("EdgeTap");
+            let _ = unsafe { RegDeleteKeyW(sw_key, PCWSTR(child_w.as_ptr())) };
+            let _ = unsafe { RegCloseKey(sw_key) };
         }
     }
 
@@ -979,16 +1024,20 @@ mod win_setup {
     }
 
     pub fn perform_uninstall(opts: &UninstallOptions) -> Result<String, String> {
-        log_setup(&format!(
-            "Start uninstall: dir='{}' delete_settings={}",
-            opts.install_dir.display(),
-            opts.delete_settings
-        ));
+        // Never create setup.log inside %LOCALAPPDATA%\EdgeTap when resetting & deleting all data.
+        if !opts.delete_settings {
+            log_setup(&format!(
+                "Start uninstall: dir='{}' delete_settings=false",
+                opts.install_dir.display()
+            ));
+        }
         // Read registered InstallLocation before unregistering so custom-named folders can be removed safely.
         let safe_to_remove = is_safe_uninstall_dir(&opts.install_dir);
         stop_running_edgetap();
         if let Err(e) = set_autostart(false, &opts.install_dir.join("edgetap.exe")) {
-            log_setup(&format!("WARN uninstall autostart: {e}"));
+            if !opts.delete_settings {
+                log_setup(&format!("WARN uninstall autostart: {e}"));
+            }
         }
         unregister_installed_app();
 
@@ -996,23 +1045,42 @@ mod win_setup {
             let _ = fs::remove_file(desk.join("EdgeTap.lnk"));
         }
         if let Some(progs) = start_menu_programs_dir(opts.programs_dir_override.as_deref()) {
-            let _ = fs::remove_dir_all(progs.join("EdgeTap"));
+            let _ = remove_dir_all_with_retry(&progs.join("EdgeTap"), 5);
         }
 
+        let mut extra_cleanup_dirs: Vec<PathBuf> = Vec::new();
         if opts.delete_settings {
-            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-                let data_dir = PathBuf::from(local).join("EdgeTap");
-                if data_dir.is_dir() {
-                    let _ = fs::remove_dir_all(&data_dir);
+            for env_key in ["LOCALAPPDATA", "APPDATA"] {
+                if let Some(base) = std::env::var_os(env_key) {
+                    let data_dir = PathBuf::from(base).join("EdgeTap");
+                    if data_dir.exists() {
+                        let _ = remove_dir_all_with_retry(&data_dir, 8);
+                        if data_dir.exists() {
+                            extra_cleanup_dirs.push(data_dir);
+                        }
+                    }
+                }
+            }
+            // Also wipe any portable config files inside the install folder.
+            for name in ["config.toml", "config.toml.bak"] {
+                let p = opts.install_dir.join(name);
+                if p.is_file() {
+                    let _ = fs::remove_file(&p);
                 }
             }
         }
 
         if safe_to_remove {
             if opts.self_delete {
-                let escaped = opts.install_dir.to_string_lossy().replace('\'', "''");
+                let mut targets = vec![opts.install_dir.clone()];
+                targets.append(&mut extra_cleanup_dirs);
+                let quoted_list: Vec<String> = targets
+                    .iter()
+                    .map(|p| format!("'{}'", p.to_string_lossy().replace('\'', "''")))
+                    .collect();
                 let script = format!(
-                    "Start-Sleep -Milliseconds 700; if (Test-Path -LiteralPath '{escaped}') {{ Remove-Item -LiteralPath '{escaped}' -Recurse -Force -ErrorAction SilentlyContinue }}"
+                    "$dirs=@({}); for($i=0;$i -lt 12;$i++){{ $left=$false; foreach($d in $dirs){{ if(Test-Path -LiteralPath $d){{ Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue; if(Test-Path -LiteralPath $d){{ $left=$true }} }} }} if(-not $left){{ break }}; Start-Sleep -Milliseconds 300 }}",
+                    quoted_list.join(",")
                 );
                 let _ = Command::new("powershell.exe")
                     .args([
@@ -1026,20 +1094,43 @@ mod win_setup {
                     .creation_flags(CREATE_NO_WINDOW)
                     .spawn();
             } else {
-                fs::remove_dir_all(&opts.install_dir)
+                remove_dir_all_with_retry(&opts.install_dir, 8)
                     .map_err(|e| format_io_err("removing install folder", &opts.install_dir, &e))?;
             }
+        } else if opts.self_delete && !extra_cleanup_dirs.is_empty() {
+            let quoted_list: Vec<String> = extra_cleanup_dirs
+                .iter()
+                .map(|p| format!("'{}'", p.to_string_lossy().replace('\'', "''")))
+                .collect();
+            let script = format!(
+                "$dirs=@({}); for($i=0;$i -lt 10;$i++){{ $left=$false; foreach($d in $dirs){{ if(Test-Path -LiteralPath $d){{ Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue; if(Test-Path -LiteralPath $d){{ $left=$true }} }} }} if(-not $left){{ break }}; Start-Sleep -Milliseconds 300 }}",
+                quoted_list.join(",")
+            );
+            let _ = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &script,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
         }
 
-        // Do not recreate %LOCALAPPDATA%\EdgeTap\logs\setup.log if the user asked to delete settings!
         if !opts.delete_settings {
-            log_setup("Uninstall completed.");
+            log_setup("Uninstall completed (settings preserved).");
         }
         if safe_to_remove {
-            Ok("EdgeTap has been uninstalled cleanly.".to_string())
+            if opts.delete_settings {
+                Ok("EdgeTap has been completely uninstalled.\r\n\r\nAll settings, logs, backups, shortcuts, autostart entries, and app files have been reset and removed automatically.".to_string())
+            } else {
+                Ok("EdgeTap app files, shortcuts, and registry entries were removed.\r\nSaved settings were kept as requested.".to_string())
+            }
         } else {
             Ok(format!(
-                "EdgeTap shortcuts and registry entries were removed.\r\n\r\nNote: folder '{}' was left untouched for safety (did not match EdgeTap install path).",
+                "EdgeTap settings, shortcuts, and registry entries were reset and removed.\r\n\r\nNote: folder '{}' was left untouched for safety (did not match EdgeTap install path).",
                 opts.install_dir.display()
             ))
         }
@@ -2371,15 +2462,17 @@ mod win_setup {
             hwnd,
             dpi,
             "BUTTON",
-            "Also delete saved settings and logs (%LOCALAPPDATA%\\EdgeTap)",
+            "Reset all settings && delete data, logs, and backups (recommended)",
             base | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
             22,
             128,
-            414,
+            418,
             22,
             0,
             f_reg,
         );
+        // Default ON so uninstalling resets every setting and removes all app files automatically.
+        set_checked(chk_delete_settings, true);
         make_ctrl(
             hwnd,
             dpi,
@@ -2481,15 +2574,18 @@ mod win_setup {
                 }
             });
             if silent {
+                let delete_settings = !has_flag("--keep-settings");
                 let opts = UninstallOptions {
                     install_dir,
-                    delete_settings: has_flag("--delete-settings"),
+                    delete_settings,
                     desktop_dir_override: flag_val("--desktop-dir"),
                     programs_dir_override: flag_val("--programs-dir"),
                     self_delete: invoked_as_uninstaller && !has_flag("--no-self-delete"),
                 };
                 if let Err(e) = perform_uninstall(&opts) {
-                    log_setup(&format!("Silent uninstall error: {e}"));
+                    if !delete_settings {
+                        log_setup(&format!("Silent uninstall error: {e}"));
+                    }
                     eprintln!("Uninstall failed: {e}");
                     std::process::exit(1);
                 }

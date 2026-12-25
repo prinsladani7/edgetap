@@ -434,7 +434,7 @@ impl Default for RecognitionSection {
             drag_deadzone_ratio: 0.03,
             tap_max_duration_ms: 250,
             tap_interval_ms: 350,
-            tap_max_drift_ratio: 0.02,
+            tap_max_drift_ratio: 0.04,
             corner_action_exact_count: true,
             cancel_on_contact_count_change: true,
             require_confident_contacts: true,

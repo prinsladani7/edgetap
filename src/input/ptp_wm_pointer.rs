@@ -288,12 +288,17 @@ pub struct WmPointerPtpAdapter {
     running: Arc<AtomicBool>,
     hwnd_raw: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
+    epoch: Instant,
     thread: Option<JoinHandle<()>>,
     caps: InputCapabilities,
 }
 
 impl WmPointerPtpAdapter {
     pub fn new() -> Self {
+        Self::with_epoch(Instant::now())
+    }
+
+    pub fn with_epoch(epoch: Instant) -> Self {
         let probe = probe_wm_pointer_support();
         let supported = probe.has_register_window && probe.has_get_pointer_touchpad_info;
         let _ = size_of::<POINTER_TOUCH_INFO>();
@@ -317,6 +322,7 @@ impl WmPointerPtpAdapter {
             running: Arc::new(AtomicBool::new(false)),
             hwnd_raw: Arc::new(AtomicU64::new(0)),
             dropped: Arc::new(AtomicU64::new(0)),
+            epoch,
             thread: None,
             caps,
         }
@@ -346,6 +352,7 @@ impl InputAdapter for WmPointerPtpAdapter {
         let running = Arc::clone(&self.running);
         let hwnd_raw = Arc::clone(&self.hwnd_raw);
         let dropped = Arc::clone(&self.dropped);
+        let epoch = self.epoch;
 
         let handle = thread::Builder::new()
             .name("edgetap-wm-pointer".to_string())
@@ -406,7 +413,7 @@ impl InputAdapter for WmPointerPtpAdapter {
                         api,
                         tx,
                         dropped,
-                        epoch: Instant::now(),
+                        epoch,
                         device_rects: Vec::new(),
                     });
                 });

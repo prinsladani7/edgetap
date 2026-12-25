@@ -149,7 +149,7 @@ pub fn decode_ptp_frame(
     // Per Microsoft PTP spec, when ContactCount is reported, only the first `remaining` slots
     // in a report contain valid contacts; trailing slots are zero-padded garbage (often id=0, tip=0!).
     let slot_limit = if *expected_frame_contacts > 0 {
-        (*expected_frame_contacts - *seen_frame_contacts) as usize
+        (*expected_frame_contacts).saturating_sub(*seen_frame_contacts) as usize
     } else {
         slots.len()
     }
@@ -792,11 +792,11 @@ struct ThreadCtx {
 }
 
 impl ThreadCtx {
-    fn new(tx: SyncSender<InputEvent>, dropped: Arc<AtomicU64>) -> Self {
+    fn new(tx: SyncSender<InputEvent>, dropped: Arc<AtomicU64>, epoch: Instant) -> Self {
         Self {
             tx,
             dropped,
-            epoch: Instant::now(),
+            epoch,
             devices: HashMap::new(),
             raw_buf: Vec::with_capacity(64),
             report_scratch: Vec::with_capacity(32),
@@ -959,12 +959,17 @@ pub struct RawInputPtpAdapter {
     running: Arc<AtomicBool>,
     hwnd_raw: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
+    epoch: Instant,
     thread: Option<JoinHandle<()>>,
     caps: InputCapabilities,
 }
 
 impl RawInputPtpAdapter {
     pub fn new() -> Self {
+        Self::with_epoch(Instant::now())
+    }
+
+    pub fn with_epoch(epoch: Instant) -> Self {
         let discovered = discover_ptp_devices();
         let rect = discovered.iter().find_map(|d| d.physical_rect);
         let confidence = discovered.iter().any(|d| d.has_confidence_bit);
@@ -1001,6 +1006,7 @@ impl RawInputPtpAdapter {
             running: Arc::new(AtomicBool::new(false)),
             hwnd_raw: Arc::new(AtomicU64::new(0)),
             dropped: Arc::new(AtomicU64::new(0)),
+            epoch,
             thread: None,
             caps,
         }
@@ -1030,6 +1036,7 @@ impl InputAdapter for RawInputPtpAdapter {
         let running = Arc::clone(&self.running);
         let hwnd_raw = Arc::clone(&self.hwnd_raw);
         let dropped = Arc::clone(&self.dropped);
+        let epoch = self.epoch;
 
         let handle = thread::Builder::new()
             .name("edgetap-rawinput-ptp".to_string())
@@ -1076,7 +1083,7 @@ impl InputAdapter for RawInputPtpAdapter {
                 };
 
                 // Pre-populate already-connected PTP descriptors before registering.
-                let mut ctx = ThreadCtx::new(tx, dropped);
+                let mut ctx = ThreadCtx::new(tx, dropped, epoch);
                 let mut count = 0u32;
                 let elem_size = size_of::<RAWINPUTDEVICELIST>() as u32;
                 if unsafe { GetRawInputDeviceList(None, &mut count, elem_size) } != u32::MAX

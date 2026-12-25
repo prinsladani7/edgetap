@@ -31,11 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL,
     LBS_NOTIFY, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MINMAXINFO, MessageBoxW,
     RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
-    SWP_NOREDRAW, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-    ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN,
-    WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETFONT, WM_SETICON, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT,
+    WM_SETICON, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
+    WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{PCSTR, PCWSTR};
 
@@ -131,6 +131,7 @@ const LBS_USETABSTOPS: u32 = 0x0080;
 const SS_NOPREFIX: u32 = 0x0080;
 const CBN_SELCHANGE: usize = 1;
 const LBN_SELCHANGE: usize = 1;
+const BN_CLICKED: usize = 0;
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
 const BST_CHECKED: usize = 1;
@@ -157,6 +158,7 @@ const ID_BTN_EXIT_APP: usize = 3009;
 const ID_CHK_ENABLED_LIVE: usize = 3010;
 const ID_CHK_PAUSE_LIVE: usize = 3011;
 const ID_CHK_AUTOSTART: usize = 3012;
+const ID_BTN_UNINSTALL_APP: usize = 3013;
 const ID_CHK_VOL_EN: usize = 3020;
 const ID_CHK_BRI_EN: usize = 3021;
 const ID_CMB_VOL_EDGE: usize = 3022;
@@ -465,7 +467,7 @@ fn pick_executable(owner: HWND) -> Option<String> {
         n_max_file_title: 0,
         lpstr_initial_dir: std::ptr::null(),
         lpstr_title: title.as_ptr(),
-        flags: 0x0008_0000 | 0x0000_1000 | 0x0000_0800, // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST
+        flags: 0x0008_0000 | 0x0000_1000 | 0x0000_0800 | 0x0000_0008, // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
         n_file_offset: 0,
         n_file_extension: 0,
         lpstr_def_ext: std::ptr::null(),
@@ -928,17 +930,7 @@ fn apply_layout_unlocked(hwnd: HWND) {
                 scale_dpi(e.h, d),
             ),
         };
-        let _ = unsafe {
-            SetWindowPos(
-                e.hwnd,
-                None,
-                x,
-                y,
-                w,
-                h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
-            )
-        };
+        let _ = unsafe { SetWindowPos(e.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
     let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
 }
@@ -1135,6 +1127,9 @@ fn switch_page_unlocked(new_page: usize) {
         }
     }
     sync_slot_editor_visibility_unlocked(p, act_type);
+    if p == 0 || p == 5 {
+        refresh_live_status_from_external();
+    }
     let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
 }
 
@@ -2606,18 +2601,37 @@ unsafe extern "system" fn app_wnd_proc(
                 return LRESULT(0);
             }
             if id == ID_LST_SLOTS && code == LBN_SELCHANGE {
-                let sel = APP_UI.with(|c| {
+                let snap = APP_UI.with(|c| {
                     let g = c.try_borrow().ok()?;
                     let ui = g.as_ref()?;
                     let cur = unsafe { SendMessageW(ui.lst_slots, LB_GETCURSEL, None, None) }.0;
-                    if cur >= 0 { Some(cur as usize) } else { None }
+                    if cur >= 0 {
+                        Some((ui.lst_slots, ui.selected_slot, cur as usize))
+                    } else {
+                        None
+                    }
                 });
-                if let Some(idx) = sel {
+                if let Some((lst, prev_idx, idx)) = snap {
+                    if idx == prev_idx {
+                        return LRESULT(0);
+                    }
                     if let Err(e) = commit_current_slot_to_draft_unlocked() {
-                        set_status_unlocked(&format!("Previous slot kept (invalid: {e})"), 2);
+                        // Keep the user on the current slot so unsaved edits are never silently discarded.
+                        unsafe {
+                            SendMessageW(
+                                lst,
+                                LB_SETCURSEL,
+                                Some(WPARAM(prev_idx)),
+                                Some(LPARAM(0)),
+                            );
+                        }
+                        set_status_unlocked(&format!("Fix current slot first: {e}"), 2);
+                        return LRESULT(0);
                     }
                     load_slot_into_editor_unlocked(idx);
-                    refresh_slots_listbox_unlocked();
+                    unsafe {
+                        SendMessageW(lst, LB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0)));
+                    }
                 }
                 return LRESULT(0);
             }
@@ -2630,6 +2644,10 @@ unsafe extern "system" fn app_wnd_proc(
                 if let Some((page, ty)) = snap {
                     sync_slot_editor_visibility_unlocked(page, ty);
                 }
+                return LRESULT(0);
+            }
+            // Only respond to real clicks (BN_CLICKED == 0) on buttons and checkboxes.
+            if code != BN_CLICKED {
                 return LRESULT(0);
             }
             match id {
@@ -2683,24 +2701,36 @@ unsafe extern "system" fn app_wnd_proc(
                     }
                 }
                 ID_CHK_AUTOSTART => {
-                    let want = APP_UI.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|ui| get_chk(ui.chk_autostart)))
+                    let snap = APP_UI.with(|c| {
+                        let g = c.try_borrow().ok()?;
+                        let ui = g.as_ref()?;
+                        Some((ui.chk_autostart, get_chk(ui.chk_autostart)))
                     });
-                    if let Some(w) = want {
+                    if let Some((chk, w)) = snap {
                         match std::env::current_exe().and_then(|exe| {
                             set_autostart_enabled(w, &exe).map_err(std::io::Error::other)
                         }) {
-                            Ok(()) => set_status_unlocked(
-                                if w {
-                                    "Start with Windows enabled (--background)."
-                                } else {
-                                    "Start with Windows disabled."
-                                },
-                                1,
-                            ),
-                            Err(e) => set_status_unlocked(&e.to_string(), 2),
+                            Ok(()) => {
+                                APP_UI.with(|c| {
+                                    if let Ok(mut g) = c.try_borrow_mut() {
+                                        if let Some(ui) = g.as_mut() {
+                                            ui.draft_cfg.app.start_with_windows = w;
+                                        }
+                                    }
+                                });
+                                set_status_unlocked(
+                                    if w {
+                                        "Start with Windows enabled (--background)."
+                                    } else {
+                                        "Start with Windows disabled."
+                                    },
+                                    1,
+                                );
+                            }
+                            Err(e) => {
+                                set_chk(chk, !w);
+                                set_status_unlocked(&e.to_string(), 2);
+                            }
                         }
                     }
                 }
@@ -2756,7 +2786,19 @@ unsafe extern "system" fn app_wnd_proc(
                             }
                         }
                         match ctrl.test_action(&action) {
-                            Ok(m) => set_status_unlocked(&m, 1),
+                            Ok(m) => {
+                                if let ActionConfig::RunHotkey { preset } = &action {
+                                    set_status_unlocked(
+                                        &format!(
+                                            "Sent {} to active window (EdgeTap had focus).",
+                                            preset.name()
+                                        ),
+                                        1,
+                                    );
+                                } else {
+                                    set_status_unlocked(&m, 1);
+                                }
+                            }
                             Err(e) => set_status_unlocked(&e, 2),
                         }
                     }
@@ -2816,14 +2858,21 @@ unsafe extern "system" fn app_wnd_proc(
                     }
                 }
                 ID_BTN_OPEN_TOML => {
-                    let p = APP_UI.with(|c| {
+                    let snap = APP_UI.with(|c| {
                         c.try_borrow().ok().and_then(|g| {
-                            g.as_ref()
-                                .map(|u| u.controller.config_path().to_string_lossy().into_owned())
+                            g.as_ref().map(|u| {
+                                (
+                                    u.controller.config_path().to_path_buf(),
+                                    u.controller.config(),
+                                )
+                            })
                         })
                     });
-                    if let Some(path) = p {
-                        if let Err(e) = open_with_shell(&path) {
+                    if let Some((path, cfg)) = snap {
+                        if !path.exists() {
+                            let _ = crate::config::save_config_atomic(&path, &cfg);
+                        }
+                        if let Err(e) = open_with_shell(&path.to_string_lossy()) {
                             set_status_unlocked(&e, 2);
                         }
                     }
@@ -2831,12 +2880,12 @@ unsafe extern "system" fn app_wnd_proc(
                 ID_BTN_OPEN_FOLDER => {
                     let p = APP_UI.with(|c| {
                         c.try_borrow().ok().and_then(|g| {
-                            g.as_ref()
-                                .map(|u| u.controller.config_dir().to_string_lossy().into_owned())
+                            g.as_ref().map(|u| u.controller.config_dir().to_path_buf())
                         })
                     });
-                    if let Some(path) = p {
-                        if let Err(e) = open_with_shell(&path) {
+                    if let Some(dir) = p {
+                        let _ = std::fs::create_dir_all(&dir);
+                        if let Err(e) = open_with_shell(&dir.to_string_lossy()) {
                             set_status_unlocked(&e, 2);
                         }
                     }
@@ -2846,7 +2895,7 @@ unsafe extern "system" fn app_wnd_proc(
                     let ans = unsafe {
                         MessageBoxW(
                             Some(hwnd),
-                            PCWSTR(wide("Reset all EdgeTap zones, edges, recognition timings, and corner actions back to defaults?").as_ptr()),
+                            PCWSTR(wide("Reset all EdgeTap zones, edges, recognition timings, corner actions, and startup toggle back to defaults?").as_ptr()),
                             PCWSTR(wide("Reset EdgeTap Defaults").as_ptr()),
                             MB_YESNO | MB_ICONQUESTION,
                         )
@@ -2863,11 +2912,104 @@ unsafe extern "system" fn app_wnd_proc(
                         let def = EdgeTapConfig::default();
                         match ctrl.save_and_reload_config(def.clone()) {
                             Ok(()) => {
+                                ctrl.set_enabled(true);
+                                ctrl.set_paused(false);
+                                if let Ok(exe) = std::env::current_exe() {
+                                    let _ = set_autostart_enabled(false, &exe);
+                                }
                                 populate_all_fields_unlocked(&def);
                                 (cbs.on_saved)();
-                                set_status_unlocked("Reset all settings to defaults.", 1);
+                                set_status_unlocked(
+                                    "Reset all settings and startup toggle to defaults.",
+                                    1,
+                                );
                             }
                             Err(e) => set_status_unlocked(&e, 2),
+                        }
+                    }
+                }
+                ID_BTN_UNINSTALL_APP => {
+                    let ans = unsafe {
+                        MessageBoxW(
+                            Some(hwnd),
+                            PCWSTR(
+                                wide(
+                                    "Uninstall EdgeTap completely?\r\n\r\nThis will stop EdgeTap, reset all settings (deleting config, backups, and logs), remove shortcuts and autostart, and delete all app files automatically.",
+                                )
+                                .as_ptr(),
+                            ),
+                            PCWSTR(wide("Uninstall EdgeTap").as_ptr()),
+                            MB_YESNO | MB_ICONQUESTION,
+                        )
+                    };
+                    if ans.0 != IDYES {
+                        return LRESULT(0);
+                    }
+                    let snap = APP_UI.with(|c| {
+                        let g = c.try_borrow().ok()?;
+                        let ui = g.as_ref()?;
+                        Some((
+                            Arc::clone(&ui.controller),
+                            ui.callbacks.clone(),
+                            ui.controller.config_dir().to_path_buf(),
+                        ))
+                    });
+                    if let Some((ctrl, cbs, cfg_dir)) = snap {
+                        use std::os::windows::process::CommandExt;
+                        let exe_path = std::env::current_exe().ok();
+                        let install_dir = exe_path
+                            .as_deref()
+                            .and_then(|p| p.parent())
+                            .map(std::path::Path::to_path_buf);
+                        let uninstaller = install_dir.as_ref().map(|d| d.join("Uninstall.exe"));
+                        let has_uninstaller = uninstaller.as_ref().is_some_and(|p| p.is_file());
+                        if let (Some(un_exe), Some(inst_dir)) = (uninstaller, install_dir) {
+                            if has_uninstaller {
+                                let mut cmd = std::process::Command::new(&un_exe);
+                                cmd.args(["--uninstall", "--silent", "--delete-settings"])
+                                    .arg("--install-dir")
+                                    .arg(&inst_dir)
+                                    .creation_flags(0x0000_0208); // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+                                match cmd.spawn() {
+                                    Ok(_) => {
+                                        close_and_dispose();
+                                        (cbs.on_exit_requested)();
+                                    }
+                                    Err(e) => {
+                                        set_status_unlocked(
+                                            &format!("Failed to launch uninstaller: {e}"),
+                                            2,
+                                        );
+                                    }
+                                }
+                                return LRESULT(0);
+                            }
+                            // Portable fallback: reset autostart, delete saved settings/logs & local config.
+                            if let Some(ref exe) = exe_path {
+                                let _ = set_autostart_enabled(false, exe);
+                            }
+                            let _ = std::fs::remove_dir_all(&cfg_dir);
+                            if let Some(appdata) = std::env::var_os("APPDATA") {
+                                let _ = std::fs::remove_dir_all(
+                                    std::path::PathBuf::from(appdata).join("EdgeTap"),
+                                );
+                            }
+                            let _ = std::fs::remove_file(inst_dir.join("config.toml"));
+                            let _ = std::fs::remove_file(inst_dir.join("config.toml.bak"));
+                            ctrl.log_warn("uninstall", "Portable reset complete");
+                            let _ = unsafe {
+                                MessageBoxW(
+                                    Some(hwnd),
+                                    PCWSTR(
+                                        wide("EdgeTap settings, logs, and autostart were reset and deleted.\r\n\r\nYou can now delete the portable folder.")
+                                            .as_ptr(),
+                                    ),
+                                    PCWSTR(wide("EdgeTap Reset Complete").as_ptr()),
+                                    MB_OK,
+                                )
+                            };
+                            close_and_dispose();
+                            (cbs.on_exit_requested)();
                         }
                     }
                 }
@@ -4456,11 +4598,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Changes apply to the draft immediately when you switch slots or click Save & Apply.",
+        "Use light finger taps (physical clickpad clicks pass through as mouse clicks).",
         hid,
         238,
         530,
-        480,
+        490,
         18,
         0,
         font_small,
@@ -5069,6 +5211,20 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         134,
         29,
         ID_BTN_EXIT_APP,
+        font_reg,
+        Some(p5),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Uninstall EdgeTap...",
+        btn_st,
+        552,
+        386,
+        156,
+        29,
+        ID_BTN_UNINSTALL_APP,
         font_reg,
         Some(p5),
     );

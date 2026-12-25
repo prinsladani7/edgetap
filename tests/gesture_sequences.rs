@@ -772,3 +772,56 @@ fn parallel_mode_5_slot_ptp_ignores_zero_padded_trailing_slots() {
     ));
     assert_eq!(active.len(), 1);
 }
+
+#[test]
+fn natural_finger_roll_within_default_drift_fires_double_tap() {
+    let mut engine = GestureEngine::new(EdgeTapConfig::default(), false);
+    let s = snap(50.0, 50.0);
+
+    // 0.03 diagonal drift (~3.8 mm on 111x63 mm pad) must succeed with default 0.04 drift tolerance.
+    engine.on_event(contact(0, 0.05, 0.05, ContactPhase::Down, 1, 0), s);
+    engine.on_event(contact(0, 0.07, 0.07, ContactPhase::Move, 1, 30), s);
+    engine.on_event(contact(0, 0.07, 0.07, ContactPhase::Up, 1, 60), s);
+
+    engine.on_event(contact(0, 0.06, 0.06, ContactPhase::Down, 1, 160), s);
+    engine.on_event(contact(0, 0.08, 0.08, ContactPhase::Up, 1, 210), s);
+
+    assert_eq!(
+        taps(&engine.on_tick(560)),
+        vec![(Corner::TopLeft, TapCount::Double)]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn decode_ptp_frame_handles_seen_exceeding_expected_without_underflow() {
+    use edgetap::input::ptp_raw_input::{PtpActiveContact, PtpSlotObservation, decode_ptp_frame};
+    use std::collections::HashMap;
+
+    let mut active: HashMap<u32, PtpActiveContact> = HashMap::new();
+    let mut expected = 1u8;
+    let mut seen = 3u8; // Corrupted/skewed state must saturate to 0, never panic.
+    let mut seen_ids = Vec::new();
+    let mut out = Vec::new();
+    let slots = [PtpSlotObservation {
+        contact_id: 0,
+        x: 0.5,
+        y: 0.5,
+        tip_down: true,
+        confidence: true,
+    }];
+    decode_ptp_frame(
+        0,
+        &slots,
+        false,
+        None,
+        None,
+        10,
+        &mut active,
+        &mut expected,
+        &mut seen,
+        &mut seen_ids,
+        &mut out,
+    );
+    assert!(out.is_empty());
+}

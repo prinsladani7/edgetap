@@ -85,12 +85,17 @@ pub struct MouseHookScreenEdgeAdapter {
     running: Arc<AtomicBool>,
     thread_id: Arc<AtomicU32>,
     dropped: Arc<AtomicU64>,
+    epoch: Instant,
     thread: Option<JoinHandle<()>>,
     caps: InputCapabilities,
 }
 
 impl MouseHookScreenEdgeAdapter {
     pub fn new() -> Self {
+        Self::with_epoch(Instant::now())
+    }
+
+    pub fn with_epoch(epoch: Instant) -> Self {
         let caps = InputCapabilities {
             source: InputSource::MouseHookScreenEdge,
             coordinate_space: CoordinateSpace::ScreenPixels,
@@ -107,6 +112,7 @@ impl MouseHookScreenEdgeAdapter {
             running: Arc::new(AtomicBool::new(false)),
             thread_id: Arc::new(AtomicU32::new(0)),
             dropped: Arc::new(AtomicU64::new(0)),
+            epoch,
             thread: None,
             caps,
         }
@@ -128,6 +134,7 @@ impl InputAdapter for MouseHookScreenEdgeAdapter {
         let running = Arc::clone(&self.running);
         let thread_id = Arc::clone(&self.thread_id);
         let dropped = Arc::clone(&self.dropped);
+        let epoch = self.epoch;
 
         let handle = thread::Builder::new()
             .name("edgetap-mouse-hook".to_string())
@@ -139,7 +146,7 @@ impl InputAdapter for MouseHookScreenEdgeAdapter {
                     *cell.borrow_mut() = Some(HookCtx {
                         tx,
                         dropped,
-                        epoch: Instant::now(),
+                        epoch,
                         button_down: false,
                         screen_w: sw,
                         screen_h: sh,

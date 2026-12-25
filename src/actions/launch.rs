@@ -4,13 +4,18 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
-    VK_D, VK_E, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK,
-    VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_OEM_MINUS, VK_OEM_PERIOD,
-    VK_OEM_PLUS, VK_RIGHT, VK_S, VK_T, VK_TAB, VK_V, VK_VOLUME_MUTE, VK_W,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_D, VK_E, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    VK_MEDIA_STOP, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RIGHT, VK_S, VK_T, VK_TAB, VK_V,
+    VK_VOLUME_MUTE, VK_W,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -22,8 +27,87 @@ use crate::config::{
 };
 use crate::events::ActionResult;
 
-/// Resolve an explicit executable path or a bare name against `%SystemRoot%\System32` / `%PATH%`.
-/// Never invokes `cmd.exe` or PowerShell to locate or run programs.
+/// Lookup bare executable names in Windows App Paths (e.g. `chrome.exe`, `msedge.exe`, `winword.exe`).
+fn resolve_app_paths_registry(exe_name: &str) -> Option<PathBuf> {
+    let subkey = format!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe_name}");
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        if let Some(p) = query_default_reg_path(root, &subkey_w) {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn query_default_reg_path(root: HKEY, subkey_w: &[u16]) -> Option<PathBuf> {
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            root,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    }
+    .is_err()
+    {
+        return None;
+    }
+    let mut size = 0u32;
+    let mut reg_type = REG_VALUE_TYPE(0);
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR::null(),
+            None,
+            Some(&mut reg_type),
+            None,
+            Some(&mut size),
+        )
+    }
+    .is_ok()
+        && reg_type == REG_SZ
+        && size >= 4;
+    let result = if ok {
+        let mut buf = vec![0u8; size as usize];
+        if unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR::null(),
+                None,
+                Some(&mut reg_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            )
+        }
+        .is_ok()
+        {
+            let words: Vec<u16> = buf
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let raw = String::from_utf16_lossy(&words);
+            let s = raw.trim_end_matches('\0').trim().trim_matches('"');
+            if s.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(s))
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let _ = unsafe { RegCloseKey(hkey) };
+    result
+}
+
+/// Resolve an explicit executable path or a bare name against `%SystemRoot%\System32`, `%PATH%`,
+/// or Windows App Paths registry entries. Never invokes `cmd.exe` or PowerShell to locate or run programs.
 pub fn resolve_executable_path(exe: &str) -> Result<PathBuf, String> {
     let trimmed = exe.trim();
     let p = Path::new(trimmed);
@@ -34,7 +118,7 @@ pub fn resolve_executable_path(exe: &str) -> Result<PathBuf, String> {
         return Err(format!("executable not found: '{trimmed}'"));
     }
 
-    // Bare name: check %SystemRoot%\System32 first, then PATH directories.
+    // Bare name: check %SystemRoot%\System32 first, then PATH directories, then App Paths registry.
     if let Some(sys_root) = std::env::var_os("SystemRoot") {
         let candidate = PathBuf::from(&sys_root).join("System32").join(trimmed);
         if candidate.is_file() {
@@ -53,8 +137,11 @@ pub fn resolve_executable_path(exe: &str) -> Result<PathBuf, String> {
             }
         }
     }
+    if let Some(found) = resolve_app_paths_registry(trimmed) {
+        return Ok(found);
+    }
     Err(format!(
-        "executable '{trimmed}' not found in System32 or PATH"
+        "executable '{trimmed}' not found in System32, PATH, or App Paths"
     ))
 }
 
@@ -161,7 +248,14 @@ impl SafeActionExecutor {
                     Ok(p) => p,
                     Err(reason) => return ActionResult::Unavailable { reason },
                 };
-                match Command::new(&resolved).args(args).spawn() {
+                let mut cmd = Command::new(&resolved);
+                cmd.args(args);
+                if let Some(parent) = resolved.parent() {
+                    if parent.is_dir() {
+                        cmd.current_dir(parent);
+                    }
+                }
+                match cmd.spawn() {
                     Ok(_) => ActionResult::Executed {
                         action: format!("launch_app({})", resolved.display()),
                     },
@@ -329,12 +423,13 @@ fn key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
     if is_extended_key(vk) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC) } as u16;
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: 0,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,

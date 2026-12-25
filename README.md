@@ -30,7 +30,7 @@ Right-click the **EdgeTap** tray icon to:
   - **Zones & Preview:** large live Touchpad Zone Map with separate Left, Top, Right, Bottom, Corner Width, and Corner Height ratios.
   - **Corner Actions:** aligned table of all 8 corner tap slots with Action Type editor (None, Speaker Mute, Mic Mute, Play/Pause, Lock PC, all 21 hotkey presets, custom Launch App with lazy `Browse...` picker & args, custom Open URL) plus `Test Action`.
   - **Detection & Rules:** Input Mode, Global Pause Hotkey, auto screen-edge fallback, fullscreen auto-pause, deadzone, tap max ms, tap gap ms, drift %, debounce ms, exact tap count, multi-finger cancel, palm rejection, multiline `excluded_apps`, and extra `allowed_url_schemes`.
-  - **System & Tools:** full device summary, Diagnostics, DXVA2 probe, Edit TOML, Open Folder, Reset with confirmation, Exit EdgeTap, and Quick Guide.
+  - **System & Tools:** full device summary, Diagnostics, DXVA2 probe, Edit TOML, Open Folder, Reset with confirmation, Exit EdgeTap, **Uninstall EdgeTap...** (full automatic reset + file removal), and Quick Guide.
 - Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
 - **Run Diagnostics** (exports privacy-safe report markdown)
 - Toggle **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap`, opt-in only)
@@ -49,9 +49,9 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 2. Choose **Standard installation** (Start Menu, Installed Apps, optional Desktop shortcut & Start with Windows) or **Portable installation** (self-contained folder, zero registry changes).
 3. Setup validates the CRC-32 payload, install path safety, and free disk space (`>= 10 MB`), runs installation on a **non-blocking background thread** (no black console flashes), reports any warnings clearly, and writes `%LOCALAPPDATA%\EdgeTap\logs\setup.log`.
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
-5. To uninstall, use **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall** (or run `Uninstall.exe` in the install folder).
+5. To uninstall (from **System & Tools > Uninstall EdgeTap...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.8.1-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.9.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 
@@ -64,7 +64,7 @@ Run the interactive probe to verify live physical touchpad contact delivery (inc
 
 ```powershell
 .\EdgeTap-Setup.exe --silent [--portable] [--install-dir <path>] [--no-desktop-shortcut] [--no-start-menu] [--no-register-app] [--autostart] [--launch]
-.\Uninstall.exe --uninstall --silent [--delete-settings]
+.\Uninstall.exe --uninstall --silent [--keep-settings]
 ```
 
 ### Useful CLI Flags
@@ -80,7 +80,7 @@ Run the interactive probe to verify live physical touchpad contact delivery (inc
 
 ## Configuration (`%LOCALAPPDATA%\EdgeTap\config.toml`)
 
-See [config/default.toml](config/default.toml). Safe action types: `none`, `toggle_mute`, `media_play_pause`, `launch_app` (explicit `exe` + `args` array; shell hosts and script extensions rejected), `open_url` (`http`/`https` allowlist), and `run_hotkey` (fixed allowlist of 10 presets). Arbitrary shell strings are rejected.
+See [config/default.toml](config/default.toml). Safe action types: `none`, `toggle_mute`, `toggle_mic_mute`, `lock_screen`, `media_play_pause`, `launch_app` (explicit `exe` + `args` array; shell hosts and script extensions rejected; resolves `System32`, `PATH`, and Windows App Paths), `open_url` (`http`/`https` plus configured allowlist), and `run_hotkey` (fixed allowlist of 21 presets). Arbitrary shell strings are rejected.
 
 ## Build from Source
 

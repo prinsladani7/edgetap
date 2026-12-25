@@ -16,6 +16,9 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject, HBITMAP, HGDIOBJ,
 };
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -36,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow,
     TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
-    WM_LBUTTONDBLCLK, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP, WNDCLASSW,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_POWERBROADCAST, WM_RBUTTONUP, WNDCLASSW,
 };
 use windows::core::PCWSTR;
 
@@ -550,7 +553,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     if cmd != 0 {
                         dispatch_tray_command_unlocked(&snap, cmd);
                     }
-                } else if ev == WM_LBUTTONDBLCLK {
+                } else if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
                     open_app_window_unlocked();
                 }
             }
@@ -642,6 +645,9 @@ pub fn run_tray_loop(
     open_window_on_start: bool,
 ) -> Result<(), String> {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // STA COM keeps ShellExecuteW and common file dialogs reliable on the UI/tray thread.
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let need_com_uninit = com_hr.is_ok();
     let hinst = unsafe { GetModuleHandleW(None) }.map_err(|e| format!("GetModuleHandleW: {e}"))?;
     let cname = PCWSTR(tray_class_name().as_ptr());
     let wc = WNDCLASSW {
@@ -729,6 +735,9 @@ pub fn run_tray_loop(
         if !st.icon.is_invalid() {
             let _ = unsafe { DestroyIcon(st.icon) };
         }
+    }
+    if need_com_uninit {
+        unsafe { CoUninitialize() };
     }
 
     Ok(())
