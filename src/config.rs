@@ -142,6 +142,32 @@ impl HotkeyPreset {
     }
 }
 
+/// Optional modifier key that must be held to activate EdgeTap touchpad navigation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationModifier {
+    /// No modifier required — edge slides and corner taps are always active.
+    None,
+    /// Hold either Alt key to use EdgeTap navigation (default).
+    #[default]
+    Alt,
+    /// Hold either Ctrl key to use EdgeTap navigation.
+    Ctrl,
+    /// Hold either Shift key to use EdgeTap navigation.
+    Shift,
+}
+
+impl ActivationModifier {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None (Always Active)",
+            Self::Alt => "Hold Alt",
+            Self::Ctrl => "Hold Ctrl",
+            Self::Shift => "Hold Shift",
+        }
+    }
+}
+
 /// Optional global pause/resume hotkey preset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PauseHotkey {
@@ -285,6 +311,8 @@ pub struct AppSection {
     pub start_with_windows: bool,
     pub show_notifications: bool,
     pub show_osd: bool,
+    pub use_system_osd: bool,
+    pub activation_modifier: ActivationModifier,
     pub pause_in_fullscreen: bool,
     pub excluded_apps: Vec<String>,
     pub input_mode: InputMode,
@@ -299,6 +327,8 @@ impl Default for AppSection {
             start_with_windows: false,
             show_notifications: true,
             show_osd: true,
+            use_system_osd: true,
+            activation_modifier: ActivationModifier::Alt,
             pause_in_fullscreen: false,
             excluded_apps: Vec::new(),
             input_mode: InputMode::PtpPreferred,

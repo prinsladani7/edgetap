@@ -41,8 +41,8 @@ use windows::core::{PCSTR, PCWSTR};
 
 use crate::app::{AppController, is_autostart_enabled, set_autostart_enabled, trim_working_set};
 use crate::config::{
-    ActionConfig, Axis, BrightnessBackendKind, Edge, EdgeAction, EdgeTapConfig, HotkeyPreset,
-    InputMode, PauseHotkey,
+    ActionConfig, ActivationModifier, Axis, BrightnessBackendKind, Edge, EdgeAction, EdgeTapConfig,
+    HotkeyPreset, InputMode, PauseHotkey,
 };
 use crate::events::{Corner, TapCount};
 
@@ -201,6 +201,12 @@ const ACT_TYPE_LABELS: [&str; 8] = [
     "Open URL",
 ];
 const PAUSE_HOTKEY_LABELS: [&str; 3] = ["None", "Ctrl+Alt+P", "Ctrl+Alt+Shift+E"];
+const ACTIVATION_MOD_LABELS: [&str; 4] = [
+    "Hold Alt (Recommended)",
+    "Hold Ctrl",
+    "Hold Shift",
+    "None (Always Active)",
+];
 const INPUT_MODE_LABELS: [&str; 5] = [
     "PTP Preferred (Physical Touchpad Surface)",
     "PTP RawInput Only (HID 0x0D/0x05)",
@@ -660,6 +666,8 @@ struct AppUiState {
     // Page 4: Detection & Rules
     cmb_mode: HWND,
     cmb_pause_hk: HWND,
+    cmb_act_mod: HWND,
+    chk_system_osd: HWND,
     chk_auto_fb: HWND,
     chk_fullscreen: HWND,
     ed_deadzone: HWND,
@@ -1039,9 +1047,9 @@ fn populate_status_readouts(
         ),
         format!("Config File:  {}", ctrl.config_path().display()),
         format!(
-            "Global Pause Hotkey:  {:?}   |   Excluded Apps:  {}",
+            "Global Pause:  {:?}   |   Activation:  {}",
             ctrl.config().app.pause_hotkey,
-            ctrl.config().app.excluded_apps.len()
+            ctrl.config().app.activation_modifier.label()
         ),
     ];
     for (h, s) in sys.iter().zip(lines_sys.iter()) {
@@ -1353,6 +1361,8 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
             ui.ed_corner_h,
             ui.cmb_mode,
             ui.cmb_pause_hk,
+            ui.cmb_act_mod,
+            ui.chk_system_osd,
             ui.chk_auto_fb,
             ui.chk_fullscreen,
             ui.ed_deadzone,
@@ -1405,6 +1415,8 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         ed_corner_h,
         cmb_mode,
         cmb_pause_hk,
+        cmb_act_mod,
+        chk_system_osd,
         chk_auto_fb,
         chk_fullscreen,
         ed_deadzone,
@@ -1508,6 +1520,16 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
             PauseHotkey::CtrlAltShiftE => 2,
         },
     );
+    set_sel(
+        cmb_act_mod,
+        match cfg.app.activation_modifier {
+            ActivationModifier::Alt => 0,
+            ActivationModifier::Ctrl => 1,
+            ActivationModifier::Shift => 2,
+            ActivationModifier::None => 3,
+        },
+    );
+    set_chk(chk_system_osd, cfg.app.use_system_osd);
     set_chk(chk_auto_fb, cfg.app.allow_screen_edge_auto_fallback);
     set_chk(chk_fullscreen, cfg.app.pause_in_fullscreen);
     set_txt(
@@ -1679,6 +1701,8 @@ fn save_all_unlocked() {
             ui.ed_corner_h,
             ui.cmb_mode,
             ui.cmb_pause_hk,
+            ui.cmb_act_mod,
+            ui.chk_system_osd,
             ui.chk_auto_fb,
             ui.chk_fullscreen,
             ui.ed_deadzone,
@@ -1732,6 +1756,8 @@ fn save_all_unlocked() {
         ed_corner_h,
         cmb_mode,
         cmb_pause_hk,
+        cmb_act_mod,
+        chk_system_osd,
         chk_auto_fb,
         chk_fullscreen,
         ed_deadzone,
@@ -1793,6 +1819,13 @@ fn save_all_unlocked() {
             2 => PauseHotkey::CtrlAltShiftE,
             _ => PauseHotkey::None,
         };
+        cfg.app.activation_modifier = match get_sel(cmb_act_mod) {
+            1 => ActivationModifier::Ctrl,
+            2 => ActivationModifier::Shift,
+            3 => ActivationModifier::None,
+            _ => ActivationModifier::Alt,
+        };
+        cfg.app.use_system_osd = get_chk(chk_system_osd);
         cfg.app.excluded_apps = get_txt(ed_excluded)
             .split([',', ';', '\n', '\r'])
             .map(|s| s.trim().to_string())
@@ -3499,11 +3532,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Closing hides EdgeTap to the tray (~2 MB idle private RAM). Reopen via shortcut.",
+        "Hold Alt while sliding/tapping (change in Detection & Rules). Close hides to tray (~2 MB RAM).",
         hid,
         238,
         520,
-        620,
+        622,
         18,
         0,
         font_small,
@@ -4697,6 +4730,49 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         Some(p4),
     );
     add_combo_items(cmb_pause_hk, &PAUSE_HOTKEY_LABELS);
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Activation:",
+        hid,
+        238,
+        214,
+        78,
+        18,
+        0,
+        font_small,
+        Some(p4),
+    );
+    let cmb_act_mod = mk(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        cmb_st,
+        320,
+        210,
+        210,
+        140,
+        0,
+        font_reg,
+        Some(p4),
+    );
+    add_combo_items(cmb_act_mod, &ACTIVATION_MOD_LABELS);
+    let chk_system_osd = mk(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Use Windows system slider bar (Vol / Bri)",
+        chk_st,
+        550,
+        212,
+        314,
+        22,
+        0,
+        font_reg,
+        Some(p4),
+    );
     let chk_auto_fb = mk(
         hwnd,
         dpi,
@@ -4704,7 +4780,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "Auto screen-edge fallback if no PTP device",
         chk_st,
         238,
-        222,
+        242,
         300,
         22,
         0,
@@ -4718,7 +4794,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "Auto-pause in fullscreen games / presentations",
         chk_st,
         550,
-        222,
+        242,
         314,
         22,
         0,
@@ -5247,7 +5323,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "• Slide along Right / Bottom edges for Volume & Brightness (or remap any edge in Edges & Sliders).",
+        "• Hold Alt (default) and slide Right / Bottom edges for Volume & Brightness (native/Win11-style bar).",
         hid,
         238,
         476,
@@ -5383,6 +5459,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             lbl_act_hint,
             cmb_mode,
             cmb_pause_hk,
+            cmb_act_mod,
+            chk_system_osd,
             chk_auto_fb,
             chk_fullscreen,
             ed_deadzone,

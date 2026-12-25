@@ -10,8 +10,9 @@
 
 | Gesture | Physical Touchpad Zone | Action |
 |---|---|---|
-| **Volume** | Right edge strip (`12%` default) | Vertical slide up/down adjusts master volume (Core Audio `IAudioEndpointVolume`), configurable sensitivity & invert. |
-| **Brightness** | Bottom edge strip (`12%` default) | Horizontal slide right/left adjusts internal panel brightness (direct COM `root\WMI`), configurable sensitivity & invert. |
+| **Hold Modifier Gate** | Zero-polling `GetAsyncKeyState` | Hold **`Alt`** (default; configurable to `Ctrl`, `Shift`, or `None / Always Active`) to activate edge slides and corner taps cleanly without disrupting normal cursor use. |
+| **Volume** | Right edge strip (`12%` default) | Vertical slide up/down adjusts master volume (Core Audio `IAudioEndpointVolume`), driving the **real Windows 11 bottom-center Volume slider flyout** (`VK_VOLUME_UP`/`DOWN`, exact `2%` steps) when `use_system_osd` is enabled. |
+| **Brightness** | Bottom edge strip (`12%` default) | Horizontal slide right/left adjusts internal panel brightness (direct COM `root\WMI`), showing a matching **Windows 11–style bottom-center slider bar** (Windows 11 exposes no public Win32 API to trigger its built-in brightness flyout from user mode). |
 | **Extra Edges (`Left` / `Top`)** | Optional Left & Top edge strips (`12%` default, off by default) | Map independently to **Vertical/Horizontal Scroll**, **Switch Tabs** (`Ctrl+Tab`/`Ctrl+Shift+Tab`), **Media Seek** (`Left`/`Right`), **Volume**, or **Brightness**. |
 | **Corner Actions** | Any of the four corners (`18% × 18%` default) | Double-tap or triple-tap dispatches Speaker Mute, **Microphone Mute** (`eCapture`), **Lock PC** (`LockWorkStation`), Media Play/Pause, safe app launch, allowlisted URLs, or **21 Windows 11 hotkey presets** (`Win+Tab`, `Win+V`, `Win+.`, tab controls, virtual desktops, zoom, snip, etc.). |
 | **Global Pause Hotkey** | System-wide (`RegisterHotKey`) | Toggle pause/resume from anywhere (`Ctrl+Alt+P` or `Ctrl+Alt+Shift+E`, opt-in). |
@@ -29,7 +30,7 @@ Right-click the **EdgeTap** tray icon to:
   - **Edges & Sliders:** full Volume & Brightness controls (enable, edge, axis, invert, `%/pad`, min/max %, rate Hz, backend, optional DXVA2 probe) plus optional Left/Top Extra Edges (7 actions, invert, `step_ratio %`).
   - **Zones & Preview:** large live Touchpad Zone Map with separate Left, Top, Right, Bottom, Corner Width, and Corner Height ratios.
   - **Corner Actions:** aligned table of all 8 corner tap slots with Action Type editor (None, Speaker Mute, Mic Mute, Play/Pause, Lock PC, all 21 hotkey presets, custom Launch App with lazy `Browse...` picker & args, custom Open URL) plus `Test Action`.
-  - **Detection & Rules:** Input Mode, Global Pause Hotkey, auto screen-edge fallback, fullscreen auto-pause, deadzone, tap max ms, tap gap ms, drift %, debounce ms, exact tap count, multi-finger cancel, palm rejection, multiline `excluded_apps`, and extra `allowed_url_schemes`.
+  - **Detection & Rules:** Input Mode, Global Pause Hotkey, **Activation Key (`Hold Alt` / `Hold Ctrl` / `Hold Shift` / `None`)**, **Windows system slider bar toggle**, auto screen-edge fallback, fullscreen auto-pause, deadzone, tap max ms, tap gap ms, drift %, debounce ms, exact tap count, multi-finger cancel, palm rejection, multiline `excluded_apps`, and extra `allowed_url_schemes`.
   - **System & Tools:** full device summary, Diagnostics, DXVA2 probe, Edit TOML, Open Folder, Reset with confirmation, Exit EdgeTap, **Uninstall EdgeTap...** (full automatic reset + file removal), and Quick Guide.
 - Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
 - **Run Diagnostics** (exports privacy-safe report markdown)
@@ -51,7 +52,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
 5. To uninstall (from **System & Tools > Uninstall EdgeTap...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.9.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.10.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 

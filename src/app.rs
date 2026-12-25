@@ -18,6 +18,9 @@ use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{
     QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
@@ -155,12 +158,12 @@ use windows::core::PCWSTR;
 
 use crate::actions::brightness::{BrightnessControl, WmiBrightness};
 use crate::actions::launch::{
-    SafeActionExecutor, send_media_seek, send_scroll_notches, send_tab_switch,
+    SafeActionExecutor, send_media_seek, send_scroll_notches, send_tab_switch, send_volume_step_key,
 };
 use crate::actions::volume::{CoreAudioVolume, VolumeControl};
 use crate::config::{
-    ActionConfig, BrightnessBackendKind, ConfigLoadReport, EdgeAction, EdgeTapConfig, InputMode,
-    save_config_atomic,
+    ActionConfig, ActivationModifier, BrightnessBackendKind, ConfigLoadReport, EdgeAction,
+    EdgeTapConfig, InputMode, save_config_atomic,
 };
 use crate::diagnostics::{DiagnosticsInput, build_diagnostics_markdown, write_diagnostics_file};
 use crate::events::{
@@ -340,6 +343,17 @@ enum ActionJob {
     RefreshDevices,
     ReloadExecutor(Box<EdgeTapConfig>),
     Shutdown,
+}
+
+/// Zero-polling physical modifier check (`GetAsyncKeyState`, zero keyboard hook / idle CPU).
+fn is_activation_modifier_held(modifier: ActivationModifier) -> bool {
+    let vk = match modifier {
+        ActivationModifier::None => return true,
+        ActivationModifier::Alt => VK_MENU.0 as i32,
+        ActivationModifier::Ctrl => VK_CONTROL.0 as i32,
+        ActivationModifier::Shift => VK_SHIFT.0 as i32,
+    };
+    (unsafe { GetAsyncKeyState(vk) } as u16) & 0x8000 != 0
 }
 
 /// Zero-polling check for fullscreen games/presentations or user-excluded foreground executables.
@@ -1118,6 +1132,20 @@ fn gesture_worker_loop(
                     engine.reset();
                     continue;
                 }
+                let gate_event = match &ev {
+                    InputEvent::Contact(_) => true,
+                    InputEvent::ScreenPointer {
+                        button_down: true, ..
+                    } => {
+                        cur_cfg.app.input_mode == InputMode::ScreenEdgeFallback
+                            || cur_cfg.app.allow_screen_edge_auto_fallback
+                    }
+                    _ => false,
+                };
+                if gate_event && !is_activation_modifier_held(cur_cfg.app.activation_modifier) {
+                    engine.reset();
+                    continue;
+                }
                 match &ev {
                     InputEvent::Contact(c) if c.phase == crate::events::ContactPhase::Down => {
                         if is_suppressed_by_foreground(&cur_cfg) {
@@ -1373,15 +1401,54 @@ fn action_worker_loop(
                     }
                 }
                 if let Some(v) = &volume {
-                    match v.set_scalar(scalar) {
-                        Ok(()) => send_osd(
-                            &cfg,
-                            "Volume".to_string(),
-                            Some((scalar.clamp(0.0, 1.0) * 100.0).round() as u8),
-                            0x00F8_BD38, // cyan #38BDF8
-                        ),
-                        Err(e) => logger.warn("audio", &format!("SetVolume failed: {e}")),
+                    let target_pct = (scalar.clamp(0.0, 1.0) * 100.0).round() as i32;
+                    if cfg.app.use_system_osd {
+                        // Drive Windows 11's native bottom-center Volume flyout by pre-positioning
+                        // Core Audio 2% behind the even step and emitting one VK_VOLUME_UP/DOWN tap.
+                        let target_even = ((target_pct + 1) / 2 * 2).clamp(0, 100);
+                        let prev_pct = v
+                            .get_scalar()
+                            .ok()
+                            .map(|s| (s.clamp(0.0, 1.0) * 100.0).round() as i32)
+                            .unwrap_or(target_pct);
+                        let prev_even = ((prev_pct + 1) / 2 * 2).clamp(0, 100);
+                        if target_even == prev_even && target_pct != 0 && target_pct != 100 {
+                            continue;
+                        }
+                        let (going_up, pre_pct) = if target_pct == 100 && prev_pct < 100 {
+                            (true, 98)
+                        } else if target_pct == 0 && prev_pct > 0 {
+                            (false, 2)
+                        } else if target_even > prev_pct {
+                            (true, (target_even - 2).clamp(0, 98))
+                        } else if target_even < prev_pct {
+                            (false, (target_even + 2).clamp(2, 100))
+                        } else {
+                            continue;
+                        };
+                        let pre_ok = v.set_scalar(pre_pct as f32 / 100.0).is_ok();
+                        if pre_ok && send_volume_step_key(going_up) {
+                            // Native Windows 11 volume slider bar is now visible; skip duplicate pill.
+                            continue;
+                        }
+                        if let Err(e) = v.set_scalar(scalar) {
+                            logger.warn("audio", &format!("SetVolume fallback failed: {e}"));
+                            continue;
+                        }
+                    } else if let Err(e) = v.set_scalar(scalar) {
+                        logger.warn("audio", &format!("SetVolume failed: {e}"));
+                        continue;
                     }
+                    send_osd(
+                        &cfg,
+                        "Volume".to_string(),
+                        Some(target_pct as u8),
+                        if cfg.app.use_system_osd {
+                            0x00FF_CD60 // Win11 accent #60CDFF
+                        } else {
+                            0x00F8_BD38 // cyan #38BDF8
+                        },
+                    );
                 }
             }
             ActionJob::SetBrightness(mut pct) => {
@@ -1400,7 +1467,11 @@ fn action_worker_loop(
                             &cfg,
                             "Brightness".to_string(),
                             Some(rb),
-                            0x000B_9EF5, // amber #F59E0B
+                            if cfg.app.use_system_osd {
+                                0x00FF_CD60 // Win11 slider accent #60CDFF
+                            } else {
+                                0x000B_9EF5 // amber #F59E0B
+                            },
                         ),
                         Err(e) => logger.warn("brightness", &format!("SetBrightness failed: {e}")),
                     }

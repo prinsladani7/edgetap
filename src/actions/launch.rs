@@ -15,7 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_D, VK_E, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU,
     VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
     VK_MEDIA_STOP, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RIGHT, VK_S, VK_T, VK_TAB, VK_V,
-    VK_VOLUME_MUTE, VK_W,
+    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, VK_W,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -332,6 +332,13 @@ fn dispatch_hotkey(preset: HotkeyPreset) -> bool {
     }
 }
 
+/// Emit a single hardware volume step key (`VK_VOLUME_UP` / `VK_VOLUME_DOWN`) to trigger
+/// Windows 11's native bottom-center system volume slider flyout.
+pub fn send_volume_step_key(up: bool) -> bool {
+    let vk = if up { VK_VOLUME_UP } else { VK_VOLUME_DOWN };
+    send_key_chord(&[], vk)
+}
+
 /// Emit smooth mouse-wheel scroll notches (positive = up / right).
 pub fn send_scroll_notches(vertical: bool, notches: i32) -> bool {
     if notches == 0 {
@@ -407,6 +414,8 @@ fn is_extended_key(vk: VIRTUAL_KEY) -> bool {
             | VK_LEFT
             | VK_RIGHT
             | VK_VOLUME_MUTE
+            | VK_VOLUME_DOWN
+            | VK_VOLUME_UP
             | VK_MEDIA_PLAY_PAUSE
             | VK_MEDIA_NEXT_TRACK
             | VK_MEDIA_PREV_TRACK

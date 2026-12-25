@@ -9,10 +9,10 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateRoundRectRgn, CreateSolidBrush, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
-    EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_SEMIBOLD,
-    FillRect, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID, RoundRect, SelectObject,
-    SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject,
+    DrawTextW, Ellipse, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
+    FONT_QUALITY, FW_SEMIBOLD, FillRect, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
@@ -27,9 +27,11 @@ use windows::core::PCWSTR;
 const OSD_TIMER_ID: usize = 7001;
 const OSD_HIDE_MS: u32 = 900;
 
-// Palette (COLORREF = 0x00BBGGRR)
-const COL_BG: COLORREF = COLORREF(0x002A_170F); // #0F172A
-const COL_TRACK: COLORREF = COLORREF(0x004A_3528); // #28354A
+// Palette matching Windows 11 native bottom-center flyout (COLORREF = 0x00BBGGRR)
+const COL_BG: COLORREF = COLORREF(0x0024_2424); // #242424 Win11 dark acrylic surface
+const COL_BORDER: COLORREF = COLORREF(0x003F_3F3F); // #3F3F3F subtle hairline border
+const COL_TRACK: COLORREF = COLORREF(0x005C_5C5C); // #5C5C5C Win11 slider track
+const COL_THUMB: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF Win11 thumb outer ring
 const COL_TEXT: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
 
 pub struct OsdMessage {
@@ -121,22 +123,31 @@ unsafe extern "system" fn osd_wnd_proc(
 
 fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT) {
     let d = st.dpi;
-    let pen_w = scale_dpi(2, d).max(1);
-    let half = (pen_w / 2).max(1);
-    let corner = scale_dpi(14, d);
+    let pen_w = scale_dpi(1, d).max(1);
+    let corner = scale_dpi(10, d);
+    let is_slider = st.msg.percent.is_some();
+    let border_col = if is_slider { COL_BORDER } else { st.msg.accent };
     unsafe {
         let br_bg = CreateSolidBrush(COL_BG);
-        let pen_border = CreatePen(PS_SOLID, pen_w, st.msg.accent);
+        let pen_border = CreatePen(
+            PS_SOLID,
+            if is_slider {
+                pen_w
+            } else {
+                scale_dpi(2, d).max(1)
+            },
+            border_col,
+        );
         FillRect(hdc, rc, br_bg);
         let old_b = SelectObject(hdc, HGDIOBJ(br_bg.0));
         let old_p = SelectObject(hdc, HGDIOBJ(pen_border.0));
         // Inset slightly so rounded border never clips along bottom/right edges.
         let _ = RoundRect(
             hdc,
-            rc.left + half,
-            rc.top + half,
-            rc.right - half,
-            rc.bottom - half,
+            rc.left,
+            rc.top,
+            rc.right - 1,
+            rc.bottom - 1,
             corner,
             corner,
         );
@@ -145,61 +156,99 @@ fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT)
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, COL_TEXT);
 
-        let pad_x = scale_dpi(16, d);
+        let pad_x = scale_dpi(14, d);
         if let Some(pct) = st.msg.percent {
+            // Windows 11-style single-row bottom-center slider bar:
+            // [label/icon]   [====(o)----]   [52%]
+            let label_w = scale_dpi(74, d);
+            let val_w_px = scale_dpi(38, d);
             let mut lbl_rc = RECT {
                 left: pad_x,
-                top: scale_dpi(8, d),
-                right: rc.right - scale_dpi(60, d),
-                bottom: scale_dpi(30, d),
+                top: 0,
+                right: pad_x + label_w,
+                bottom: rc.bottom,
             };
-            let mut lbl_w = wide(&st.msg.label);
+            let mut lbl_w: Vec<u16> = st.msg.label.encode_utf16().collect();
             let _ = DrawTextW(
                 hdc,
                 &mut lbl_w,
                 &mut lbl_rc,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
+
+            let bar_l = pad_x + label_w + scale_dpi(6, d);
+            let bar_r = rc.right - pad_x - val_w_px - scale_dpi(6, d);
+            let bar_w = (bar_r - bar_l).max(1);
+            let cy = (rc.top + rc.bottom) / 2;
+            let bar_h = scale_dpi(4, d).max(2);
+            let bar_t = cy - bar_h / 2;
+            let bar_b = bar_t + bar_h;
+
+            let br_tr = CreateSolidBrush(COL_TRACK);
+            let pen_tr = CreatePen(PS_SOLID, 1, COL_TRACK);
+            let ob_t = SelectObject(hdc, HGDIOBJ(br_tr.0));
+            let op_t = SelectObject(hdc, HGDIOBJ(pen_tr.0));
+            let _ = RoundRect(hdc, bar_l, bar_t, bar_r, bar_b, bar_h, bar_h);
+            SelectObject(hdc, ob_t);
+            SelectObject(hdc, op_t);
+            let _ = DeleteObject(HGDIOBJ(br_tr.0));
+            let _ = DeleteObject(HGDIOBJ(pen_tr.0));
+
+            let fill_w = ((bar_w as i64 * i64::from(pct.min(100))) / 100) as i32;
+            if fill_w > 0 {
+                let br_fill = CreateSolidBrush(st.msg.accent);
+                let pen_fill = CreatePen(PS_SOLID, 1, st.msg.accent);
+                let ob_f = SelectObject(hdc, HGDIOBJ(br_fill.0));
+                let op_f = SelectObject(hdc, HGDIOBJ(pen_fill.0));
+                let _ = RoundRect(
+                    hdc,
+                    bar_l,
+                    bar_t,
+                    (bar_l + fill_w).min(bar_r),
+                    bar_b,
+                    bar_h,
+                    bar_h,
+                );
+                SelectObject(hdc, ob_f);
+                SelectObject(hdc, op_f);
+                let _ = DeleteObject(HGDIOBJ(br_fill.0));
+                let _ = DeleteObject(HGDIOBJ(pen_fill.0));
+            }
+
+            // Circular slider thumb (white outer ring + accent inner dot, matching Win11).
+            let tx = bar_l + fill_w;
+            let r_out = scale_dpi(7, d).max(4);
+            let r_in = scale_dpi(4, d).max(2);
+            let br_th = CreateSolidBrush(COL_THUMB);
+            let pen_th = CreatePen(PS_SOLID, 1, COL_BORDER);
+            let ob_h = SelectObject(hdc, HGDIOBJ(br_th.0));
+            let op_h = SelectObject(hdc, HGDIOBJ(pen_th.0));
+            let _ = Ellipse(hdc, tx - r_out, cy - r_out, tx + r_out, cy + r_out);
+            let br_in = CreateSolidBrush(st.msg.accent);
+            let pen_in = CreatePen(PS_SOLID, 1, st.msg.accent);
+            SelectObject(hdc, HGDIOBJ(br_in.0));
+            SelectObject(hdc, HGDIOBJ(pen_in.0));
+            let _ = Ellipse(hdc, tx - r_in, cy - r_in, tx + r_in, cy + r_in);
+            SelectObject(hdc, ob_h);
+            SelectObject(hdc, op_h);
+            let _ = DeleteObject(HGDIOBJ(br_th.0));
+            let _ = DeleteObject(HGDIOBJ(pen_th.0));
+            let _ = DeleteObject(HGDIOBJ(br_in.0));
+            let _ = DeleteObject(HGDIOBJ(pen_in.0));
+
             let mut val_rc = RECT {
-                left: rc.right - scale_dpi(64, d),
-                top: scale_dpi(8, d),
+                left: rc.right - pad_x - val_w_px,
+                top: 0,
                 right: rc.right - pad_x,
-                bottom: scale_dpi(30, d),
+                bottom: rc.bottom,
             };
-            let mut val_w = wide(&format!("{pct}%"));
+            let mut val_w: Vec<u16> = format!("{pct}").encode_utf16().collect();
             let _ = DrawTextW(
                 hdc,
                 &mut val_w,
                 &mut val_rc,
-                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
-
-            // Progress bar track + active fill
-            let bar_t = scale_dpi(36, d);
-            let bar_b = scale_dpi(42, d);
-            let bar_w = (rc.right - pad_x * 2).max(1);
-            let track_rc = RECT {
-                left: pad_x,
-                top: bar_t,
-                right: pad_x + bar_w,
-                bottom: bar_b,
-            };
-            let br_tr = CreateSolidBrush(COL_TRACK);
-            FillRect(hdc, &track_rc, br_tr);
-            let _ = DeleteObject(HGDIOBJ(br_tr.0));
-
-            let fill_w = ((bar_w as i64 * i64::from(pct.min(100))) / 100) as i32;
-            if fill_w > 0 {
-                let fill_rc = RECT {
-                    left: pad_x,
-                    top: bar_t,
-                    right: pad_x + fill_w,
-                    bottom: bar_b,
-                };
-                let br_fill = CreateSolidBrush(st.msg.accent);
-                FillRect(hdc, &fill_rc, br_fill);
-                let _ = DeleteObject(HGDIOBJ(br_fill.0));
-            }
         } else {
             let mut lbl_rc = RECT {
                 left: pad_x,
@@ -207,12 +256,12 @@ fn paint_pill(st: &OsdState, hdc: windows::Win32::Graphics::Gdi::HDC, rc: &RECT)
                 right: rc.right - pad_x,
                 bottom: rc.bottom,
             };
-            let mut lbl_w = wide(&st.msg.label);
+            let mut lbl_w: Vec<u16> = st.msg.label.encode_utf16().collect();
             let _ = DrawTextW(
                 hdc,
                 &mut lbl_w,
                 &mut lbl_rc,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
         }
 
@@ -245,12 +294,12 @@ pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
             unsafe { RegisterClassW(&wc) };
 
             let dpi = unsafe { GetDpiForSystem() }.max(96);
-            let w = scale_dpi(236, dpi);
-            let h = scale_dpi(54, dpi);
+            let w = scale_dpi(268, dpi);
+            let h = scale_dpi(48, dpi);
             let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
             let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
             let x = (scr_w - w) / 2;
-            let y = scr_h - h - scale_dpi(84, dpi);
+            let y = scr_h - h - scale_dpi(72, dpi);
 
             let Ok(hwnd) = (unsafe {
                 CreateWindowExW(
@@ -276,10 +325,10 @@ pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
             };
             let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 238, LWA_ALPHA) };
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(dpi);
-            // Clip window to true rounded pill region (eliminates dark square corners).
-            let rw = scale_dpi(236, dpi);
-            let rh = scale_dpi(54, dpi);
-            let rr = scale_dpi(14, dpi);
+            // Clip window to true rounded pill region matching Windows 11 flyout corners.
+            let rw = scale_dpi(268, dpi);
+            let rh = scale_dpi(48, dpi);
+            let rr = scale_dpi(10, dpi);
             let rgn = unsafe { CreateRoundRectRgn(0, 0, rw + 1, rh + 1, rr, rr) };
             if !rgn.is_invalid() {
                 unsafe { SetWindowRgn(hwnd, Some(rgn), true) };
@@ -315,14 +364,14 @@ pub fn show_osd(label: &str, percent: Option<u8>, accent_rgb: u32) {
     if let Some((hwnd, dpi)) = target {
         let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
-        let w = scale_dpi(236, dpi);
-        let h = scale_dpi(54, dpi);
+        let w = scale_dpi(268, dpi);
+        let h = scale_dpi(48, dpi);
         let _ = unsafe {
             SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),
                 (scr_w - w) / 2,
-                scr_h - h - scale_dpi(84, dpi),
+                scr_h - h - scale_dpi(72, dpi),
                 w,
                 h,
                 SWP_NOACTIVATE,

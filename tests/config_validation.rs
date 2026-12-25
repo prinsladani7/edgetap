@@ -133,3 +133,34 @@ preset = "Win+Tab"
             .any(|i| i.key == "app.excluded_apps")
     );
 }
+
+#[test]
+fn activation_modifier_and_system_osd_defaults_and_parsing() {
+    use edgetap::config::ActivationModifier;
+    let def = EdgeTapConfig::default();
+    assert_eq!(def.app.activation_modifier, ActivationModifier::Alt);
+    assert!(def.app.use_system_osd);
+
+    for (raw, expected) in [
+        ("alt", ActivationModifier::Alt),
+        ("ctrl", ActivationModifier::Ctrl),
+        ("shift", ActivationModifier::Shift),
+        ("none", ActivationModifier::None),
+    ] {
+        let toml = format!(
+            "schema_version = 1\n[app]\nactivation_modifier = \"{raw}\"\nuse_system_osd = false\n"
+        );
+        let parsed = EdgeTapConfig::from_toml_strict(&toml).expect("valid activation_modifier");
+        assert_eq!(parsed.app.activation_modifier, expected);
+        assert!(!parsed.app.use_system_osd);
+    }
+
+    // Legacy configs missing new fields default cleanly to Hold Alt + system slider bar.
+    let legacy = "schema_version = 1\n[app]\ninput_mode = \"ptp_preferred\"\n";
+    let parsed_legacy = EdgeTapConfig::from_toml_strict(legacy).expect("legacy config valid");
+    assert_eq!(
+        parsed_legacy.app.activation_modifier,
+        ActivationModifier::Alt
+    );
+    assert!(parsed_legacy.app.use_system_osd);
+}

@@ -30,8 +30,8 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.9.0`):
-- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`32/32`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Isolated full-reset default uninstall (`Uninstall.exe --uninstall --silent`): `instGone=True`, `localGone=True`, `roamGone=True`, `deskGone=True`, `menuGone=True`, `runGone=True`, `unRegGone=True`, `swRegGone=True`; `--keep-settings` opt-out: `instGone=True`, `localKept=True`: **PASS**
-- Live `v0.9.0` UI QA (`144 DPI / 150%`): `AUTOSTART_CHECKED=1`, Corner Actions listbox click (`curSel=2`, `hasEditingTopRight=True`, back to `0` & `1`), `Uninstall EdgeTap...` button present on System & Tools, `SECOND_LAUNCH_EXIT=0`, `UNINSTALL_GUI_RESET_CHECKBOX_DEFAULT=1`: **PASS**
-- Note: physical finger taps/slides and manual mouse clicks on every button/dialog remain manual confirmation (`NOT VERIFIED`).
+Additional automated checks run (`v0.10.0`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`33/33`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- Empirical `VK_VOLUME_UP`/`DOWN` test on Windows 11 Build `26320` (with and without `Alt` held): `50 -> 52`, `51 -> 54`, `52 -> 50`, `50 + AltHeld -> 52`, restored `0.6206`: **PASS**
+- Live `v0.10.0` upgrade (`DisplayVersion=0.10.0`) & 144-DPI screenshots (`page0_overview.png`, `page4_detection.png`, `page5_system.png`): **PASS**
+- Physical finger hold-`Alt` + slide/tap & visual observation of Windows 11 native volume flyout + brightness slider pill: **NOT VERIFIED** (requires live human interaction).
