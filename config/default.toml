@@ -15,7 +15,7 @@ start_with_windows = false
 show_notifications = true
 # Lightweight click-through native Win32 floating OSD feedback pill (auto-hides after 900 ms)
 show_osd = true
-# Show Windows 11 native volume flyout (via VK_VOLUME_UP/DOWN) + Win11-style brightness slider bar
+# Show Windows 11 native volume & brightness flyout bars (falls back to EdgeTap pill if unavailable)
 use_system_osd = true
 # Require holding a modifier key to activate navigation gestures: "alt" | "ctrl" | "shift" | "none"
 activation_modifier = "alt"

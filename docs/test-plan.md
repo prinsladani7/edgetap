@@ -30,8 +30,8 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.11.0`):
+Additional automated checks run (`v0.12.0`):
 - `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`33/33`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_V0110_EXIT=0`), `AUTOSTART_CHECKED=1`, Corners listbox sync (`CORNERS_SEL=2`), `SECOND_LAUNCH_EXIT=0`: **PASS**
-- Full 144-DPI visual inspection across all 5 redesigned pages (`p0_home.png`, `p1_sliders.png`, `p2_corners.png`, `p3_zones.png`, `p4_advanced.png`) — zero clipping or overlap: **PASS**
-- Manual mouse click-through of tray menu, every button/dialog, and physical touchpad gestures: **NOT VERIFIED**.
+- Empirical Windows 11 native brightness flyout (`ImmersiveShell` `QueryService({41f9d2fb-7834-4ab6-8b1b-73e74064b465})` → `ShowFlyout(3, 0)`): returned `S_OK (0x00000000)` and visually rendered the real built-in `[☀ ════════──]` pill on Windows 11 Pro Build `26320` (`win11_bri_only_show.png`): **PASS**
+- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_V0120_EXIT=0`), `TEST_BUTTON_COUNT=0`, 144-DPI visual inspection of `p0_home.png`, `p1_sliders.png`, `p2_corners.png`: **PASS**
+- Physical finger hold-`Alt` + bottom-edge brightness slide triggering the Rust `show_native_brightness_osd()` path live: **NOT VERIFIED** (requires human touchpad input).

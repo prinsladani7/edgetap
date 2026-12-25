@@ -135,8 +135,6 @@ const WS_EX_NOPARENTNOTIFY: u32 = 0x0000_0004;
 const ID_BTN_SAVE: usize = 1;
 const ID_BTN_HIDE: usize = 2;
 const ID_BTN_RESET: usize = 3002;
-const ID_BTN_TEST_VOL: usize = 3003;
-const ID_BTN_TEST_BRI: usize = 3004;
 const ID_BTN_OPEN_TOML: usize = 3005;
 const ID_BTN_DIAG: usize = 3006;
 const ID_BTN_DIAG_DXVA2: usize = 3007;
@@ -162,7 +160,6 @@ const ID_LST_SLOTS: usize = 3040;
 const ID_CMB_ACT_TYPE: usize = 3041;
 const ID_BTN_BROWSE_APP: usize = 3042;
 const ID_BTN_APPLY_SLOT: usize = 3043;
-const ID_BTN_TEST_SLOT: usize = 3044;
 const WM_SELECT_PAGE: u32 = 0x8000 + 50;
 
 const EDGE_LABELS: [&str; 4] = ["Right edge", "Bottom edge", "Left edge", "Top edge"];
@@ -2674,81 +2671,6 @@ unsafe extern "system" fn app_wnd_proc(
                     Ok(()) => set_status_unlocked("Shortcut updated. Click Save to keep it.", 1),
                     Err(e) => set_status_unlocked(&e, 2),
                 },
-                ID_BTN_TEST_SLOT => {
-                    let snap = APP_UI.with(|c| {
-                        let g = c.try_borrow().ok()?;
-                        let ui = g.as_ref()?;
-                        Some((
-                            Arc::clone(&ui.controller),
-                            read_slot_editor_action(
-                                ui.cmb_act_type,
-                                ui.cmb_hotkey,
-                                ui.ed_exe,
-                                ui.ed_args,
-                                ui.ed_url,
-                            ),
-                        ))
-                    });
-                    if let Some((ctrl, action)) = snap {
-                        if matches!(action, ActionConfig::LockScreen) {
-                            let ans = unsafe {
-                                MessageBoxW(
-                                    Some(hwnd),
-                                    PCWSTR(
-                                        wide("Lock your computer right now to test this shortcut?")
-                                            .as_ptr(),
-                                    ),
-                                    PCWSTR(wide("Test Lock Computer").as_ptr()),
-                                    MB_YESNO | MB_ICONQUESTION,
-                                )
-                            };
-                            if ans.0 != IDYES {
-                                return LRESULT(0);
-                            }
-                        }
-                        match ctrl.test_action(&action) {
-                            Ok(m) => {
-                                if let ActionConfig::RunHotkey { preset } = &action {
-                                    set_status_unlocked(
-                                        &format!("Sent {} to the active window.", preset.name()),
-                                        1,
-                                    );
-                                } else {
-                                    set_status_unlocked(&m, 1);
-                                }
-                            }
-                            Err(e) => set_status_unlocked(&e, 2),
-                        }
-                    }
-                }
-                ID_BTN_TEST_VOL => {
-                    if let Some(ctrl) = APP_UI.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|u| Arc::clone(&u.controller)))
-                    }) {
-                        let r = ctrl.test_volume_pulse();
-                        refresh_live_status_from_external();
-                        match r {
-                            Ok(m) => set_status_unlocked(&m, 1),
-                            Err(e) => set_status_unlocked(&e, 2),
-                        }
-                    }
-                }
-                ID_BTN_TEST_BRI => {
-                    if let Some(ctrl) = APP_UI.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|u| Arc::clone(&u.controller)))
-                    }) {
-                        let r = ctrl.test_brightness_pulse();
-                        refresh_live_status_from_external();
-                        match r {
-                            Ok(m) => set_status_unlocked(&m, 1),
-                            Err(e) => set_status_unlocked(&e, 2),
-                        }
-                    }
-                }
                 ID_BTN_DIAG | ID_BTN_DIAG_DXVA2 => {
                     if let Some(ctrl) = APP_UI.with(|c| {
                         c.try_borrow()
@@ -3242,7 +3164,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "Windows slider bar (Vol / Bri)",
         chk_st,
         576,
-        284,
+        294,
         284,
         22,
         0,
@@ -3256,38 +3178,10 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "Start with Windows",
         chk_st,
         576,
-        310,
+        326,
         284,
         22,
         ID_CHK_AUTOSTART,
-        font_reg,
-        Some(p0),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Test Sound",
-        btn_st,
-        576,
-        338,
-        102,
-        26,
-        ID_BTN_TEST_VOL,
-        font_reg,
-        Some(p0),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Test Brightness",
-        btn_st,
-        688,
-        338,
-        122,
-        26,
-        ID_BTN_TEST_BRI,
         font_reg,
         Some(p0),
     );
@@ -3592,20 +3486,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         font_reg,
         Some(p1),
     );
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Test Sound",
-        btn_st,
-        736,
-        219,
-        120,
-        28,
-        ID_BTN_TEST_VOL,
-        font_reg,
-        Some(p1),
-    );
 
     mk(
         hwnd,
@@ -3789,20 +3669,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         52,
         24,
         0,
-        font_reg,
-        Some(p1),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Test Brightness",
-        btn_st,
-        736,
-        359,
-        120,
-        28,
-        ID_BTN_TEST_BRI,
         font_reg,
         Some(p1),
     );
@@ -4034,20 +3900,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         Some(p2),
     );
     add_combo_items(cmb_act_type, &ACT_TYPE_LABELS);
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Try It",
-        btn_st,
-        746,
-        394,
-        114,
-        28,
-        ID_BTN_TEST_SLOT,
-        font_reg,
-        Some(p2),
-    );
 
     let lbl_hotkey = mk(
         hwnd,

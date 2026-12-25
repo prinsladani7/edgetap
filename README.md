@@ -12,7 +12,7 @@
 |---|---|---|
 | **Hold Modifier Gate** | Zero-polling `GetAsyncKeyState` | Hold **`Alt`** (default; configurable to `Ctrl`, `Shift`, or `None / Always Active`) to activate edge slides and corner taps cleanly without disrupting normal cursor use. |
 | **Volume** | Right edge strip (`12%` default) | Vertical slide up/down adjusts master volume (Core Audio `IAudioEndpointVolume`), driving the **real Windows 11 bottom-center Volume slider flyout** (`VK_VOLUME_UP`/`DOWN`, exact `2%` steps) when `use_system_osd` is enabled. |
-| **Brightness** | Bottom edge strip (`12%` default) | Horizontal slide right/left adjusts internal panel brightness (direct COM `root\WMI`), showing a matching **Windows 11–style bottom-center slider bar** (Windows 11 exposes no public Win32 API to trigger its built-in brightness flyout from user mode). |
+| **Brightness** | Bottom edge strip (`12%` default) | Horizontal slide right/left adjusts internal panel brightness (direct COM `root\WMI`), triggering the **real Windows 11 bottom-center native Brightness slider bar** via `ImmersiveShell` COM (`ShowFlyout(3, 0)`, verified on Windows 11 Build `26320`; falls back to a matching Win11-style pill if unavailable). |
 | **Extra Edges (`Left` / `Top`)** | Optional Left & Top edge strips (`12%` default, off by default) | Map independently to **Vertical/Horizontal Scroll**, **Switch Tabs** (`Ctrl+Tab`/`Ctrl+Shift+Tab`), **Media Seek** (`Left`/`Right`), **Volume**, or **Brightness**. |
 | **Corner Actions** | Any of the four corners (`18% × 18%` default) | Double-tap or triple-tap dispatches Speaker Mute, **Microphone Mute** (`eCapture`), **Lock PC** (`LockWorkStation`), Media Play/Pause, safe app launch, allowlisted URLs, or **21 Windows 11 hotkey presets** (`Win+Tab`, `Win+V`, `Win+.`, tab controls, virtual desktops, zoom, snip, etc.). |
 | **Global Pause Hotkey** | System-wide (`RegisterHotKey`) | Toggle pause/resume from anywhere (`Ctrl+Alt+P` or `Ctrl+Alt+Shift+E`, opt-in). |
@@ -26,9 +26,9 @@ Right-click the **EdgeTap** tray icon to:
 - Toggle **Enabled**, **Pause Gestures**, **Speaker Mute**, or **Microphone Mute** (with instant OSD cue)
 - Switch **Input Mode**
 - Open the **minimal, plain-English 5-page native Win32 EdgeTap App Window** (`900×640` minimum, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Common Controls v6, Per-Monitor DPI V2, dark slate header/sidebar + teal accent, rounded cards) — also opens automatically on interactive launch, and clicking the shortcut a second time focuses the existing window!
-  - **Home:** friendly live Touchpad Map, simple On/Off & Pause toggles, **Trigger key** selector (`Hold Alt` / `Hold Ctrl` / `Hold Shift` / `No key needed`), **Windows slider bar (Vol / Bri)** toggle, **Start with Windows**, `Test Sound` / `Test Brightness`, and a **3-step How to Use** guide — zero jargon.
+  - **Home:** friendly live Touchpad Map, simple On/Off & Pause toggles, **Trigger key** selector (`Hold Alt` / `Hold Ctrl` / `Hold Shift` / `No key needed`), **Windows slider bar (Vol / Bri)** toggle, **Start with Windows**, and a **3-step How to Use** guide — zero jargon.
   - **Sliders:** plain-English Volume & Brightness sliders (turn on, edge, direction, flip, speed %, min/max %) plus optional Left/Top extra edges (Scroll, Tabs, Seek, Volume, Brightness).
-  - **Corners:** aligned list of all 8 corner tap shortcuts with friendly labels (`Mute / Unmute Sound`, `Lock Computer`, `Open an App`, `Open a Website`, 21 shortcuts), **`Try It`**, **`Choose...`**, and **`Save Slot`**.
+  - **Corners:** aligned list of all 8 corner tap shortcuts with friendly labels (`Mute / Unmute Sound`, `Lock Computer`, `Open an App`, `Open a Website`, 21 shortcuts), **`Choose...`**, and **`Save Slot`**.
   - **Zones:** large live Touchpad Map with simple Left, Top, Right, Bottom, Corner width, and Corner height percentage boxes.
   - **Advanced:** all power-user options tucked cleanly away — Input Mode, Global Pause Key, Brightness backend & Hz rates, DXVA2 probe, fullscreen pause, auto fallback, Deadzone/Tap/Gap/Drift/Debounce/Palm rejection, ignored apps, extra link types, Diagnostics, Config file/folder, **Reset All**, **Quit**, and **Uninstall...**.
 - Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
@@ -49,9 +49,9 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 2. Choose **Standard installation** (Start Menu, Installed Apps, optional Desktop shortcut & Start with Windows) or **Portable installation** (self-contained folder, zero registry changes).
 3. Setup validates the CRC-32 payload, install path safety, and free disk space (`>= 10 MB`), runs installation on a **non-blocking background thread** (no black console flashes), reports any warnings clearly, and writes `%LOCALAPPDATA%\EdgeTap\logs\setup.log`.
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
-5. To uninstall (from **System & Tools > Uninstall EdgeTap...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
+5. To uninstall (from **Advanced > Uninstall...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.11.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.12.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 

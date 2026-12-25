@@ -1,3 +1,4 @@
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
@@ -7,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows::Win32::System::Registry::{
@@ -154,7 +156,7 @@ impl BrightnessControl for LazyWmiBrightness {
         }
     }
 }
-use windows::core::PCWSTR;
+use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR};
 
 use crate::actions::brightness::{BrightnessControl, WmiBrightness};
 use crate::actions::launch::{
@@ -751,29 +753,6 @@ impl AppController {
         Ok(())
     }
 
-    pub fn test_volume_pulse(&self) -> Result<String, String> {
-        let vol = self
-            .volume
-            .as_ref()
-            .ok_or_else(|| "Audio backend unavailable".to_string())?;
-        let orig = vol.get_scalar().map_err(|e| e.to_string())?;
-        if !orig.is_finite() {
-            return Err("Audio backend returned non-finite volume level".to_string());
-        }
-        let delta = if orig > 0.90 { -0.02 } else { 0.02 };
-        let target = (orig + delta).clamp(0.0, 1.0);
-        vol.set_scalar(target).map_err(|e| e.to_string())?;
-        let readback = vol.get_scalar().map_err(|e| e.to_string())?;
-        vol.set_scalar(orig)
-            .map_err(|e| format!("Test succeeded, but restoring volume failed: {e}"))?;
-        Ok(format!(
-            "Volume OK: {:.0}% -> {:.0}% -> restored {:.0}%",
-            orig * 100.0,
-            readback * 100.0,
-            orig * 100.0
-        ))
-    }
-
     pub fn toggle_speaker_mute(&self) -> Result<bool, String> {
         let vol = self
             .volume
@@ -821,37 +800,6 @@ impl AppController {
             .unwrap_or(0)
             + self.dropped_counter.load(Ordering::Relaxed);
         (dropped_in, self.dropped_actions.load(Ordering::Relaxed))
-    }
-
-    pub fn test_action(&self, action: &ActionConfig) -> Result<String, String> {
-        let cfg = self.config();
-        let exec =
-            SafeActionExecutor::new(0, &cfg.recognition.allowed_url_schemes, self.volume.clone());
-        match exec.execute(action) {
-            ActionResult::Executed { action } => Ok(format!("Executed: {action}")),
-            ActionResult::Skipped { reason } => Ok(format!("Skipped: {reason}")),
-            ActionResult::Unavailable { reason } => Err(format!("Unavailable: {reason}")),
-            ActionResult::Rejected { reason } => Err(format!("Rejected: {reason}")),
-        }
-    }
-
-    pub fn test_brightness_pulse(&self) -> Result<String, String> {
-        if self.config().brightness.backend == BrightnessBackendKind::Disabled {
-            return Err("Brightness backend is disabled in configuration".to_string());
-        }
-        let bri = self
-            .brightness
-            .as_ref()
-            .ok_or_else(|| "Internal brightness unavailable".to_string())?;
-        let orig = bri.get_current().map_err(|e| e.to_string())?;
-        let target = if orig >= 98 { orig - 2 } else { orig + 2 };
-        let readback = bri.set_percent(target).map_err(|e| e.to_string())?;
-        let restored = bri
-            .set_percent(orig)
-            .map_err(|e| format!("Test succeeded, but restoring brightness failed: {e}"))?;
-        Ok(format!(
-            "Brightness OK: {orig}% -> {readback}% -> restored {restored}%"
-        ))
     }
 
     pub fn export_diagnostics(&self, include_dxva2: bool) -> Result<PathBuf, String> {
@@ -1327,6 +1275,59 @@ fn friendly_action_osd_label(action: &str) -> (String, u32) {
     }
 }
 
+/// Trigger Windows 11's real built-in bottom-center Brightness slider bar via ImmersiveShell COM.
+/// Verified returning `S_OK` on Windows 11 Pro Build 26320; returns `false` on unsupported builds so
+/// callers fall back cleanly to EdgeTap's own slider pill.
+fn show_native_brightness_osd() -> bool {
+    const CLSID_IMMERSIVE_SHELL: GUID = GUID::from_u128(0xC2F03A33_21F5_47FA_B4BB_156362A2F239);
+    const IID_ISERVICE_PROVIDER: GUID = GUID::from_u128(0x6D5140C1_7436_11CE_8034_00AA006009FA);
+    const SID_IMMERSIVE_FLYOUT: GUID = GUID::from_u128(0x41F9D2FB_7834_4AB6_8B1B_73E74064B465);
+
+    type QueryServiceFn = unsafe extern "system" fn(
+        *mut c_void,
+        *const GUID,
+        *const GUID,
+        *mut *mut c_void,
+    ) -> HRESULT;
+    type ShowFlyoutFn = unsafe extern "system" fn(*mut c_void, i32, u32) -> HRESULT;
+    type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+
+    unsafe {
+        let Ok(shell): Result<IUnknown, _> =
+            CoCreateInstance(&CLSID_IMMERSIVE_SHELL, None, CLSCTX_LOCAL_SERVER)
+        else {
+            return false;
+        };
+        let mut sp_ptr: *mut c_void = std::ptr::null_mut();
+        if shell.query(&IID_ISERVICE_PROVIDER, &mut sp_ptr).is_err() || sp_ptr.is_null() {
+            return false;
+        }
+        let sp_vtbl = *(sp_ptr as *const *const usize);
+        let query_service: QueryServiceFn = std::mem::transmute(*sp_vtbl.add(3));
+        let sp_release: ReleaseFn = std::mem::transmute(*sp_vtbl.add(2));
+
+        let mut flyout_ptr: *mut c_void = std::ptr::null_mut();
+        let qs_hr = query_service(
+            sp_ptr,
+            &SID_IMMERSIVE_FLYOUT,
+            &SID_IMMERSIVE_FLYOUT,
+            &mut flyout_ptr,
+        );
+        sp_release(sp_ptr);
+
+        if qs_hr.is_err() || flyout_ptr.is_null() {
+            return false;
+        }
+        let fl_vtbl = *(flyout_ptr as *const *const usize);
+        let show_flyout: ShowFlyoutFn = std::mem::transmute(*fl_vtbl.add(3));
+        let fl_release: ReleaseFn = std::mem::transmute(*fl_vtbl.add(2));
+        // kind = 3 targets the native Windows 11 Display Brightness OSD flyout.
+        let show_hr = show_flyout(flyout_ptr, 3, 0);
+        fl_release(flyout_ptr);
+        show_hr.is_ok()
+    }
+}
+
 fn action_worker_loop(
     rx: mpsc::Receiver<ActionJob>,
     volume: Option<Arc<dyn VolumeControl>>,
@@ -1463,16 +1464,22 @@ fn action_worker_loop(
                 }
                 if let Some(b) = &brightness {
                     match b.set_percent(pct) {
-                        Ok(rb) => send_osd(
-                            &cfg,
-                            "Brightness".to_string(),
-                            Some(rb),
-                            if cfg.app.use_system_osd {
-                                0x00FF_CD60 // Win11 slider accent #60CDFF
-                            } else {
-                                0x000B_9EF5 // amber #F59E0B
-                            },
-                        ),
+                        Ok(rb) => {
+                            if cfg.app.use_system_osd && show_native_brightness_osd() {
+                                // Native Windows 11 brightness slider bar is now visible; skip duplicate pill.
+                                continue;
+                            }
+                            send_osd(
+                                &cfg,
+                                "Brightness".to_string(),
+                                Some(rb),
+                                if cfg.app.use_system_osd {
+                                    0x00FF_CD60 // Win11 slider accent #60CDFF
+                                } else {
+                                    0x000B_9EF5 // amber #F59E0B
+                                },
+                            );
+                        }
                         Err(e) => logger.warn("brightness", &format!("SetBrightness failed: {e}")),
                     }
                 }

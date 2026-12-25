@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.11.0',
+    [string]$Version = '0.12.0',
     [string]$TargetDir = 'target\x86_64-pc-windows-msvc\release'
 )
 
