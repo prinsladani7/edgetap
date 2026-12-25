@@ -4,7 +4,7 @@
 //! `EdgeTapConfig` fields under `Advanced`:
 //! - Page 0: Home (visual touchpad map, simple ON/OFF & Hold-Key controls, 3-step guide)
 //! - Page 1: Sliders (Volume, Brightness, and optional Left/Top edges in plain English)
-//! - Page 2: Corners (all 8 corner tap shortcuts with Try It, Choose App, and Save Slot)
+//! - Page 2: Corners (all 8 corner tap shortcuts with a one-step installed app dropdown)
 //! - Page 3: Zones (large live preview + adjustable edge and corner sizes)
 //! - Page 4: Advanced (input mode, timing/sensitivity, exclusions, diagnostics, reset, uninstall)
 
@@ -20,9 +20,13 @@ use windows::Win32::Graphics::Gdi::{
     FillRect, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID, RoundRect,
     ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::Shell::{IShellLinkW, ShellExecuteW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW,
     DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetSystemMetrics,
@@ -35,12 +39,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SETICON, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
     WS_VISIBLE, WS_VSCROLL,
 };
-use windows::core::{PCSTR, PCWSTR};
+use windows::core::{Interface, PCSTR, PCWSTR};
 
 use crate::app::{AppController, is_autostart_enabled, set_autostart_enabled, trim_working_set};
 use crate::config::{
-    ActionConfig, ActivationModifier, Axis, BrightnessBackendKind, Edge, EdgeAction, EdgeTapConfig,
-    HotkeyPreset, InputMode, PauseHotkey,
+    ActionConfig, ActivationModifier, Axis, BUILT_IN_APPS, BrightnessBackendKind, Edge, EdgeAction,
+    EdgeTapConfig, HotkeyPreset, InputMode, PauseHotkey, friendly_app_label,
+    normalize_website_input,
 };
 use crate::events::{Corner, TapCount};
 
@@ -159,7 +164,9 @@ const ID_ED_CORNER_H: usize = 3035;
 const ID_LST_SLOTS: usize = 3040;
 const ID_CMB_ACT_TYPE: usize = 3041;
 const ID_BTN_BROWSE_APP: usize = 3042;
-const ID_BTN_APPLY_SLOT: usize = 3043;
+const ID_CMB_HOTKEY: usize = 3044;
+const ID_CMB_APP_LIST: usize = 3045;
+const ID_ED_URL: usize = 3046;
 const WM_SELECT_PAGE: u32 = 0x8000 + 50;
 
 const EDGE_LABELS: [&str; 4] = ["Right edge", "Bottom edge", "Left edge", "Top edge"];
@@ -470,41 +477,153 @@ fn pick_executable(owner: HWND) -> Option<String> {
     }
 }
 
-fn parse_args_line(raw: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    for ch in raw.chars() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            c if c.is_whitespace() && !in_quotes => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            c => cur.push(c),
+const SKIP_SHORTCUT_SUBSTRINGS: [&str; 16] = [
+    "uninstall",
+    "help",
+    "readme",
+    "manual",
+    "website",
+    "setup",
+    "updater",
+    "update",
+    "repair",
+    "license",
+    "release notes",
+    "command prompt",
+    "powershell",
+    "git bash",
+    "wsl",
+    "edgetap",
+];
+
+fn is_ignored_shortcut_name(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    SKIP_SHORTCUT_SUBSTRINGS.iter().any(|s| lower.contains(s))
+}
+
+fn resolve_lnk_exe(path: &std::path::Path) -> Option<String> {
+    let link: IShellLinkW =
+        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let persist: IPersistFile = link.cast().ok()?;
+    let wide_path = wide(&path.to_string_lossy());
+    unsafe { persist.Load(PCWSTR(wide_path.as_ptr()), STGM_READ) }.ok()?;
+    let mut buf = [0u16; 1024];
+    unsafe { link.GetPath(&mut buf, std::ptr::null_mut(), 0) }.ok()?;
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    if end == 0 {
+        return None;
+    }
+    let exe = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    if !exe.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    if !std::path::Path::new(&exe).is_file() {
+        return None;
+    }
+    if crate::config::validate_launch_target(&exe, &[]).is_err() {
+        return None;
+    }
+    Some(exe)
+}
+
+fn scan_shortcuts_dir(
+    dir: &std::path::Path,
+    depth: usize,
+    out: &mut Vec<(String, String)>,
+    seen_names: &mut std::collections::BTreeSet<String>,
+    seen_exes: &mut std::collections::BTreeSet<String>,
+) {
+    if depth > 3 || out.len() >= 200 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= 200 {
+            return;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            scan_shortcuts_dir(&path, depth + 1, out, seen_names, seen_exes);
+            continue;
+        }
+        let is_lnk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if !is_lnk {
+            continue;
+        }
+        let Some(name) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if is_ignored_shortcut_name(name) {
+            continue;
+        }
+        let name_key = name.to_ascii_lowercase();
+        if seen_names.contains(&name_key) {
+            continue;
+        }
+        let Some(exe) = resolve_lnk_exe(&path) else {
+            continue;
+        };
+        let exe_key = exe.to_ascii_lowercase();
+        if seen_exes.contains(&exe_key) {
+            continue;
+        }
+        seen_names.insert(name_key);
+        seen_exes.insert(exe_key);
+        out.push((name.to_string(), exe));
+    }
+}
+
+/// Lazily enumerate friendly Start Menu apps (built-ins pinned first, max 200 scanned).
+fn discover_installed_apps() -> Vec<(String, String)> {
+    let mut apps: Vec<(String, String)> = BUILT_IN_APPS
+        .iter()
+        .map(|(n, e)| ((*n).to_string(), (*e).to_string()))
+        .collect();
+    let mut seen_names: std::collections::BTreeSet<String> =
+        apps.iter().map(|(n, _)| n.to_ascii_lowercase()).collect();
+    let mut seen_exes: std::collections::BTreeSet<String> =
+        apps.iter().map(|(_, e)| e.to_ascii_lowercase()).collect();
+
+    let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let mut scanned = Vec::new();
+    for env_key in ["APPDATA", "ProgramData"] {
+        if let Some(root) = std::env::var_os(env_key) {
+            let start_menu = std::path::PathBuf::from(root)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            scan_shortcuts_dir(
+                &start_menu,
+                0,
+                &mut scanned,
+                &mut seen_names,
+                &mut seen_exes,
+            );
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
+    if com_hr.is_ok() {
+        unsafe { CoUninitialize() };
     }
-    out
+    scanned.sort_by_key(|a| a.0.to_ascii_lowercase());
+    apps.extend(scanned);
+    apps
 }
 
-fn format_args_line(args: &[String]) -> String {
-    args.iter()
-        .map(|a| {
-            if a.contains(' ') {
-                format!("\"{a}\"")
-            } else {
-                a.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn action_short_label(a: &ActionConfig) -> String {
+fn action_short_label(a: &ActionConfig, known_apps: &[(String, String)]) -> String {
     match a {
         ActionConfig::None => "Do nothing".to_string(),
         ActionConfig::ToggleMute => "Mute / Unmute Sound".to_string(),
@@ -512,8 +631,9 @@ fn action_short_label(a: &ActionConfig) -> String {
         ActionConfig::MediaPlayPause => "Play / Pause Media".to_string(),
         ActionConfig::LockScreen => "Lock Computer".to_string(),
         ActionConfig::RunHotkey { preset } => format!("Shortcut: {}", preset.name()),
-        ActionConfig::LaunchApp { exe, args } if args.is_empty() => format!("Open: {exe}"),
-        ActionConfig::LaunchApp { exe, .. } => format!("Open: {exe}"),
+        ActionConfig::LaunchApp { exe, .. } => {
+            format!("Open: {}", friendly_app_label(exe, known_apps))
+        }
         ActionConfig::OpenUrl { url } => format!("Website: {url}"),
     }
 }
@@ -615,13 +735,15 @@ struct AppUiState {
     lbl_hotkey: HWND,
     cmb_hotkey: HWND,
     lbl_exe: HWND,
-    ed_exe: HWND,
+    cmb_app_list: HWND,
     btn_browse_app: HWND,
-    lbl_args: HWND,
-    ed_args: HWND,
     lbl_url: HWND,
     ed_url: HWND,
     lbl_act_hint: HWND,
+    installed_apps: Vec<(String, String)>,
+    app_combo_entries: Vec<(String, String)>,
+    apps_loaded: bool,
+    loading_slot: bool,
 
     // Page 3: Zones
     ed_left: HWND,
@@ -1006,6 +1128,122 @@ pub fn refresh_live_status_from_external() {
     }
 }
 
+fn ensure_installed_apps_loaded_unlocked() {
+    let already = APP_UI.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|u| u.apps_loaded))
+            .unwrap_or(true)
+    });
+    if already {
+        return;
+    }
+    let apps = discover_installed_apps();
+    let cmb = APP_UI.with(|c| {
+        let mut g = c.try_borrow_mut().ok()?;
+        let ui = g.as_mut()?;
+        ui.installed_apps = apps.clone();
+        ui.app_combo_entries = apps.clone();
+        ui.apps_loaded = true;
+        Some(ui.cmb_app_list)
+    });
+    if let Some(cmb_app) = cmb {
+        for (label, _) in &apps {
+            let lw = wide(label);
+            unsafe {
+                SendMessageW(
+                    cmb_app,
+                    CB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(lw.as_ptr() as isize)),
+                );
+            }
+        }
+    }
+    refresh_slots_listbox_unlocked();
+}
+
+fn select_or_insert_app_in_combo_unlocked(exe: &str) -> usize {
+    let trimmed = exe.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let snap = APP_UI.with(|c| {
+        let mut g = c.try_borrow_mut().ok()?;
+        let ui = g.as_mut()?;
+        let file_name = std::path::Path::new(trimmed)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(trimmed);
+        let existing = ui.app_combo_entries.iter().position(|(_, e)| {
+            e.eq_ignore_ascii_case(trimmed)
+                || (BUILT_IN_APPS
+                    .iter()
+                    .any(|(_, b)| b.eq_ignore_ascii_case(file_name))
+                    && e.eq_ignore_ascii_case(file_name))
+        });
+        if let Some(idx) = existing {
+            Some((ui.cmb_app_list, idx, None))
+        } else {
+            let label = format!(
+                "{} (custom)",
+                friendly_app_label(trimmed, &ui.installed_apps)
+            );
+            let idx = ui.app_combo_entries.len();
+            ui.app_combo_entries
+                .push((label.clone(), trimmed.to_string()));
+            Some((ui.cmb_app_list, idx, Some(label)))
+        }
+    });
+    if let Some((cmb, idx, added)) = snap {
+        if let Some(label) = added {
+            let lw = wide(&label);
+            unsafe {
+                SendMessageW(
+                    cmb,
+                    CB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(lw.as_ptr() as isize)),
+                );
+            }
+        }
+        set_sel(cmb, idx);
+        idx
+    } else {
+        0
+    }
+}
+
+fn update_act_hint_unlocked(page: usize, act_type: usize) {
+    let snap = APP_UI.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let ui = g.as_ref()?;
+        let sel_label = ui
+            .app_combo_entries
+            .get(get_sel(ui.cmb_app_list))
+            .map(|(l, _)| l.clone());
+        Some((ui.lbl_act_hint, sel_label))
+    });
+    let Some((lbl_hint, sel_label)) = snap else {
+        return;
+    };
+    if page != 2 {
+        return;
+    }
+    if act_type == 6 {
+        let msg = match sel_label {
+            Some(l) => format!("Selected: {l}  ·  or click Other app... for another program."),
+            None => "Pick an app from the list, or click Other app...".to_string(),
+        };
+        set_txt(lbl_hint, &msg);
+    } else if act_type == 7 {
+        set_txt(
+            lbl_hint,
+            "Just type a site like youtube.com — https:// is added automatically.",
+        );
+    }
+}
+
 fn sync_slot_editor_visibility_unlocked(page: usize, act_type: usize) {
     let h = APP_UI.with(|c| {
         let g = c.try_borrow().ok()?;
@@ -1014,28 +1252,14 @@ fn sync_slot_editor_visibility_unlocked(page: usize, act_type: usize) {
             ui.lbl_hotkey,
             ui.cmb_hotkey,
             ui.lbl_exe,
-            ui.ed_exe,
+            ui.cmb_app_list,
             ui.btn_browse_app,
-            ui.lbl_args,
-            ui.ed_args,
             ui.lbl_url,
             ui.ed_url,
             ui.lbl_act_hint,
         ))
     });
-    let Some((
-        lbl_hk,
-        cmb_hk,
-        lbl_exe,
-        ed_exe,
-        btn_br,
-        lbl_args,
-        ed_args,
-        lbl_url,
-        ed_url,
-        lbl_hint,
-    )) = h
-    else {
+    let Some((lbl_hk, cmb_hk, lbl_exe, cmb_app, btn_br, lbl_url, ed_url, lbl_hint)) = h else {
         return;
     };
     let on = page == 2;
@@ -1044,25 +1268,13 @@ fn sync_slot_editor_visibility_unlocked(page: usize, act_type: usize) {
         let _ = ShowWindow(lbl_hk, sw(on && act_type == 5));
         let _ = ShowWindow(cmb_hk, sw(on && act_type == 5));
         let _ = ShowWindow(lbl_exe, sw(on && act_type == 6));
-        let _ = ShowWindow(ed_exe, sw(on && act_type == 6));
+        let _ = ShowWindow(cmb_app, sw(on && act_type == 6));
         let _ = ShowWindow(btn_br, sw(on && act_type == 6));
-        let _ = ShowWindow(lbl_args, sw(on && act_type == 6));
-        let _ = ShowWindow(ed_args, sw(on && act_type == 6));
         let _ = ShowWindow(lbl_url, sw(on && act_type == 7));
         let _ = ShowWindow(ed_url, sw(on && act_type == 7));
         let _ = ShowWindow(lbl_hint, sw(on && matches!(act_type, 6 | 7)));
     }
-    if on && act_type == 6 {
-        set_txt(
-            lbl_hint,
-            "Pick any safe app (.exe). Scripts and shell tools are blocked for safety.",
-        );
-    } else if on && act_type == 7 {
-        set_txt(
-            lbl_hint,
-            "Start with https:// (for example https://youtube.com).",
-        );
-    }
+    update_act_hint_unlocked(page, act_type);
 }
 
 fn switch_page_unlocked(new_page: usize) {
@@ -1071,10 +1283,30 @@ fn switch_page_unlocked(new_page: usize) {
         let mut g = c.try_borrow_mut().ok()?;
         let ui = g.as_mut()?;
         ui.active_page = p;
-        Some((ui.hwnd, ui.page_ctrls.clone(), get_sel(ui.cmb_act_type)))
+        Some((
+            ui.hwnd,
+            ui.page_ctrls.clone(),
+            ui.selected_slot,
+            get_sel(ui.cmb_act_type),
+        ))
     });
-    let Some((hwnd, lists, act_type)) = snap else {
+    let Some((hwnd, lists, slot, act_type)) = snap else {
         return;
+    };
+    if p == 2 {
+        ensure_installed_apps_loaded_unlocked();
+        load_slot_into_editor_unlocked(slot);
+    }
+    let act_type = if p == 2 {
+        APP_UI
+            .with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|u| get_sel(u.cmb_act_type)))
+            })
+            .unwrap_or(act_type)
+    } else {
+        act_type
     };
     for (idx, ctrls) in lists.iter().enumerate() {
         let cmd = if idx == p { SW_SHOW } else { SW_HIDE };
@@ -1095,55 +1327,67 @@ fn load_slot_into_editor_unlocked(slot_idx: usize) {
         let ui = g.as_mut()?;
         let idx = slot_idx.min(7);
         ui.selected_slot = idx;
+        ui.loading_slot = true;
         let (corner, tc, label) = SLOT_META[idx];
         let act = ui.draft_cfg.actions.get(corner, tc).clone();
         Some((
             ui.active_page,
+            ui.apps_loaded,
             label,
             act,
             ui.lbl_slot_editing,
             ui.cmb_act_type,
             ui.cmb_hotkey,
-            ui.ed_exe,
-            ui.ed_args,
+            ui.cmb_app_list,
             ui.ed_url,
         ))
     });
-    let Some((page, label, act, lbl, cmb_t, cmb_hk, ed_exe, ed_args, ed_url)) = snap else {
+    let Some((page, apps_loaded, label, act, lbl, cmb_t, cmb_hk, cmb_app, ed_url)) = snap else {
         return;
     };
     set_txt(lbl, &format!("Editing: {label}"));
-    let (type_idx, hk_idx, exe, args, url) = match act {
-        ActionConfig::None => (0, 0, String::new(), String::new(), String::new()),
-        ActionConfig::ToggleMute => (1, 0, String::new(), String::new(), String::new()),
-        ActionConfig::ToggleMicMute => (2, 0, String::new(), String::new(), String::new()),
-        ActionConfig::MediaPlayPause => (3, 0, String::new(), String::new(), String::new()),
-        ActionConfig::LockScreen => (4, 0, String::new(), String::new(), String::new()),
+    let (type_idx, hk_idx, exe, url) = match act {
+        ActionConfig::None => (0, 0, String::new(), String::new()),
+        ActionConfig::ToggleMute => (1, 0, String::new(), String::new()),
+        ActionConfig::ToggleMicMute => (2, 0, String::new(), String::new()),
+        ActionConfig::MediaPlayPause => (3, 0, String::new(), String::new()),
+        ActionConfig::LockScreen => (4, 0, String::new(), String::new()),
         ActionConfig::RunHotkey { preset } => {
             let hi = HotkeyPreset::ALL
                 .iter()
                 .position(|p| *p == preset)
                 .unwrap_or(0);
-            (5, hi, String::new(), String::new(), String::new())
+            (5, hi, String::new(), String::new())
         }
-        ActionConfig::LaunchApp { exe, args } => {
-            (6, 0, exe, format_args_line(&args), String::new())
-        }
-        ActionConfig::OpenUrl { url } => (7, 0, String::new(), String::new(), url),
+        ActionConfig::LaunchApp { exe, .. } => (6, 0, exe, String::new()),
+        ActionConfig::OpenUrl { url } => (7, 0, String::new(), url),
     };
     set_sel(cmb_t, type_idx);
     set_sel(cmb_hk, hk_idx);
-    set_txt(ed_exe, &exe);
-    set_txt(ed_args, &args);
+    if apps_loaded {
+        if type_idx == 6 {
+            select_or_insert_app_in_combo_unlocked(&exe);
+        } else {
+            set_sel(cmb_app, 0);
+        }
+    }
     set_txt(ed_url, &url);
+    APP_UI.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            if let Some(ui) = g.as_mut() {
+                ui.loading_slot = false;
+            }
+        }
+    });
     sync_slot_editor_visibility_unlocked(page, type_idx);
 }
 
 fn read_slot_editor_action(
     cmb_t: HWND,
     cmb_hk: HWND,
-    ed_exe: HWND,
-    ed_args: HWND,
+    cmb_app: HWND,
+    app_entries: &[(String, String)],
+    prev_action: &ActionConfig,
     ed_url: HWND,
 ) -> ActionConfig {
     match get_sel(cmb_t) {
@@ -1157,12 +1401,23 @@ fn read_slot_editor_action(
                 .copied()
                 .unwrap_or(HotkeyPreset::WinShiftS),
         },
-        6 => ActionConfig::LaunchApp {
-            exe: get_txt(ed_exe).trim().to_string(),
-            args: parse_args_line(&get_txt(ed_args)),
-        },
+        6 => {
+            let exe = app_entries
+                .get(get_sel(cmb_app))
+                .map(|(_, e)| e.clone())
+                .unwrap_or_default();
+            // Silently preserve any CLI args from config.toml when keeping the same app.
+            let args = match prev_action {
+                ActionConfig::LaunchApp {
+                    exe: old_exe,
+                    args: old_args,
+                } if old_exe.eq_ignore_ascii_case(&exe) => old_args.clone(),
+                _ => Vec::new(),
+            };
+            ActionConfig::LaunchApp { exe, args }
+        }
         7 => ActionConfig::OpenUrl {
-            url: get_txt(ed_url).trim().to_string(),
+            url: normalize_website_input(&get_txt(ed_url)),
         },
         _ => ActionConfig::None,
     }
@@ -1178,7 +1433,7 @@ fn refresh_slots_listbox_unlocked() {
                 let (c_name, t_name) = label.split_once(" — ").unwrap_or((label, ""));
                 format!(
                     "{c_name}\t{t_name}\t→  {}",
-                    action_short_label(ui.draft_cfg.actions.get(*corner, *tc))
+                    action_short_label(ui.draft_cfg.actions.get(*corner, *tc), &ui.installed_apps)
                 )
             })
             .collect();
@@ -1202,33 +1457,95 @@ fn refresh_slots_listbox_unlocked() {
     }
 }
 
-fn commit_current_slot_to_draft_unlocked() -> Result<(), String> {
+fn extra_schemes_from_edit(ed_schemes: HWND) -> std::collections::BTreeSet<String> {
+    let schemes: Vec<String> = get_txt(ed_schemes)
+        .split([',', ';', '\n', '\r'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    crate::config::normalized_url_schemes(&schemes)
+}
+
+fn try_auto_commit_slot_unlocked() {
     let h = APP_UI.with(|c| {
         let g = c.try_borrow().ok()?;
         let ui = g.as_ref()?;
+        if ui.loading_slot {
+            return None;
+        }
+        let (corner, tc, _) = SLOT_META[ui.selected_slot.min(7)];
         Some((
             ui.selected_slot,
             ui.cmb_act_type,
             ui.cmb_hotkey,
-            ui.ed_exe,
-            ui.ed_args,
+            ui.cmb_app_list,
+            ui.app_combo_entries.clone(),
+            ui.draft_cfg.actions.get(corner, tc).clone(),
             ui.ed_url,
             ui.ed_schemes,
         ))
     });
-    let Some((slot, cmb_t, cmb_hk, ed_exe, ed_args, ed_url, ed_schemes)) = h else {
+    let Some((slot, cmb_t, cmb_hk, cmb_app, entries, prev_action, ed_url, ed_schemes)) = h else {
+        return;
+    };
+    if get_sel(cmb_t) == 6 && entries.is_empty() {
+        return;
+    }
+    let action = read_slot_editor_action(cmb_t, cmb_hk, cmb_app, &entries, &prev_action, ed_url);
+    let valid = match &action {
+        ActionConfig::LaunchApp { exe, args } => {
+            crate::config::validate_launch_target(exe, args).is_ok()
+        }
+        ActionConfig::OpenUrl { url } => {
+            let extra = extra_schemes_from_edit(ed_schemes);
+            crate::config::validate_url_target(url, &extra).is_ok()
+        }
+        _ => true,
+    };
+    if !valid {
+        return;
+    }
+    let (corner, tc, _) = SLOT_META[slot.min(7)];
+    APP_UI.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            if let Some(ui) = g.as_mut() {
+                ui.draft_cfg.actions.set(corner, tc, action);
+            }
+        }
+    });
+    refresh_slots_listbox_unlocked();
+}
+
+fn commit_current_slot_to_draft_unlocked() -> Result<(), String> {
+    let h = APP_UI.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let ui = g.as_ref()?;
+        let (corner, tc, _) = SLOT_META[ui.selected_slot.min(7)];
+        Some((
+            ui.selected_slot,
+            ui.cmb_act_type,
+            ui.cmb_hotkey,
+            ui.cmb_app_list,
+            ui.app_combo_entries.clone(),
+            ui.apps_loaded,
+            ui.draft_cfg.actions.get(corner, tc).clone(),
+            ui.ed_url,
+            ui.ed_schemes,
+        ))
+    });
+    let Some((slot, cmb_t, cmb_hk, cmb_app, entries, apps_loaded, prev_action, ed_url, ed_schemes)) =
+        h
+    else {
         return Ok(());
     };
-    let action = read_slot_editor_action(cmb_t, cmb_hk, ed_exe, ed_args, ed_url);
+    if get_sel(cmb_t) == 6 && !apps_loaded {
+        return Ok(());
+    }
+    let action = read_slot_editor_action(cmb_t, cmb_hk, cmb_app, &entries, &prev_action, ed_url);
     match &action {
         ActionConfig::LaunchApp { exe, args } => crate::config::validate_launch_target(exe, args)?,
         ActionConfig::OpenUrl { url } => {
-            let schemes: Vec<String> = get_txt(ed_schemes)
-                .split([',', ';', '\n', '\r'])
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let extra = crate::config::normalized_url_schemes(&schemes);
+            let extra = extra_schemes_from_edit(ed_schemes);
             crate::config::validate_url_target(url, &extra)?;
         }
         _ => {}
@@ -2565,8 +2882,29 @@ unsafe extern "system" fn app_wnd_proc(
                     Some((ui.active_page, get_sel(ui.cmb_act_type)))
                 });
                 if let Some((page, ty)) = snap {
+                    if ty == 6 {
+                        ensure_installed_apps_loaded_unlocked();
+                    }
                     sync_slot_editor_visibility_unlocked(page, ty);
+                    try_auto_commit_slot_unlocked();
                 }
+                return LRESULT(0);
+            }
+            if matches!(id, ID_CMB_HOTKEY | ID_CMB_APP_LIST) && code == CBN_SELCHANGE {
+                let snap = APP_UI.with(|c| {
+                    let g = c.try_borrow().ok()?;
+                    let ui = g.as_ref()?;
+                    Some((ui.active_page, get_sel(ui.cmb_act_type)))
+                });
+                if let Some((page, ty)) = snap {
+                    try_auto_commit_slot_unlocked();
+                    update_act_hint_unlocked(page, ty);
+                    set_status_unlocked("Shortcut updated. Click Save to keep it.", 1);
+                }
+                return LRESULT(0);
+            }
+            if id == ID_ED_URL && code == EN_CHANGE {
+                try_auto_commit_slot_unlocked();
                 return LRESULT(0);
             }
             if code != BN_CLICKED {
@@ -2658,19 +2996,28 @@ unsafe extern "system" fn app_wnd_proc(
                 }
                 ID_BTN_BROWSE_APP => {
                     if let Some(chosen) = pick_executable(hwnd) {
-                        if let Some(h) = APP_UI.with(|c| {
-                            c.try_borrow()
-                                .ok()
-                                .and_then(|g| g.as_ref().map(|u| u.ed_exe))
-                        }) {
-                            set_txt(h, &chosen);
+                        if let Err(e) = crate::config::validate_launch_target(&chosen, &[]) {
+                            set_status_unlocked(&e, 2);
+                        } else {
+                            ensure_installed_apps_loaded_unlocked();
+                            select_or_insert_app_in_combo_unlocked(&chosen);
+                            try_auto_commit_slot_unlocked();
+                            update_act_hint_unlocked(2, 6);
+                            let name = APP_UI
+                                .with(|c| {
+                                    c.try_borrow().ok().and_then(|g| {
+                                        g.as_ref()
+                                            .map(|u| friendly_app_label(&chosen, &u.installed_apps))
+                                    })
+                                })
+                                .unwrap_or_else(|| friendly_app_label(&chosen, &[]));
+                            set_status_unlocked(
+                                &format!("Selected {name}. Click Save to keep it."),
+                                1,
+                            );
                         }
                     }
                 }
-                ID_BTN_APPLY_SLOT => match commit_current_slot_to_draft_unlocked() {
-                    Ok(()) => set_status_unlocked("Shortcut updated. Click Save to keep it.", 1),
-                    Err(e) => set_status_unlocked(&e, 2),
-                },
                 ID_BTN_DIAG | ID_BTN_DIAG_DXVA2 => {
                     if let Some(ctrl) = APP_UI.with(|c| {
                         c.try_borrow()
@@ -3922,10 +4269,10 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         cmb_st,
         304,
-        435,
-        326,
+        440,
+        340,
         250,
-        0,
+        ID_CMB_HOTKEY,
         font_reg,
         Some(p2),
     );
@@ -3945,27 +4292,27 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "App:",
+        "Pick an app:",
         hid,
         226,
-        439,
-        74,
+        444,
+        76,
         18,
         0,
         font_small,
         Some(p2),
     );
-    let ed_exe = mk(
+    let cmb_app_list = mk(
         hwnd,
         dpi,
-        "EDIT",
+        "COMBOBOX",
         "",
-        ed_st,
+        cmb_st,
         304,
-        435,
+        440,
         438,
-        25,
-        0,
+        300,
+        ID_CMB_APP_LIST,
         font_reg,
         Some(p2),
     );
@@ -3973,41 +4320,13 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "BUTTON",
-        "Choose...",
+        "Other app...",
         btn_st,
         752,
-        434,
+        439,
         108,
         27,
         ID_BTN_BROWSE_APP,
-        font_reg,
-        Some(p2),
-    );
-    let lbl_args = mk(
-        hwnd,
-        dpi,
-        "STATIC",
-        "Options:",
-        hid,
-        226,
-        475,
-        74,
-        18,
-        0,
-        font_small,
-        Some(p2),
-    );
-    let ed_args = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "",
-        ed_st,
-        304,
-        471,
-        556,
-        25,
-        0,
         font_reg,
         Some(p2),
     );
@@ -4019,8 +4338,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "Website:",
         hid,
         226,
-        439,
-        74,
+        444,
+        76,
         18,
         0,
         font_small,
@@ -4033,10 +4352,10 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         ed_st,
         304,
-        435,
+        440,
         556,
         25,
-        0,
+        ID_ED_URL,
         font_reg,
         Some(p2),
     );
@@ -4047,7 +4366,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         hid,
         304,
-        502,
+        476,
         556,
         18,
         0,
@@ -4059,28 +4378,14 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Use light finger taps (normal corner clicking still works like a mouse).",
+        "Just pick your shortcut above, then click Save at the bottom right. Use light finger taps.",
         hid,
         226,
-        530,
-        500,
+        528,
+        634,
         18,
         0,
         font_small,
-        Some(p2),
-    );
-    mk(
-        hwnd,
-        dpi,
-        "BUTTON",
-        "Save Slot",
-        btn_st,
-        746,
-        524,
-        114,
-        28,
-        ID_BTN_APPLY_SLOT,
-        font_bold,
         Some(p2),
     );
 
@@ -4955,13 +5260,15 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             lbl_hotkey,
             cmb_hotkey,
             lbl_exe,
-            ed_exe,
+            cmb_app_list,
             btn_browse_app,
-            lbl_args,
-            ed_args,
             lbl_url,
             ed_url,
             lbl_act_hint,
+            installed_apps: Vec::new(),
+            app_combo_entries: Vec::new(),
+            apps_loaded: false,
+            loading_slot: false,
             ed_left,
             ed_top,
             ed_right,

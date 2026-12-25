@@ -30,8 +30,8 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.12.0`):
-- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`33/33`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Empirical Windows 11 native brightness flyout (`ImmersiveShell` `QueryService({41f9d2fb-7834-4ab6-8b1b-73e74064b465})` → `ShowFlyout(3, 0)`): returned `S_OK (0x00000000)` and visually rendered the real built-in `[☀ ════════──]` pill on Windows 11 Pro Build `26320` (`win11_bri_only_show.png`): **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_V0120_EXIT=0`), `TEST_BUTTON_COUNT=0`, 144-DPI visual inspection of `p0_home.png`, `p1_sliders.png`, `p2_corners.png`: **PASS**
-- Physical finger hold-`Alt` + bottom-edge brightness slide triggering the Rust `show_native_brightness_osd()` path live: **NOT VERIFIED** (requires human touchpad input).
+Additional automated checks run (`v0.13.0`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`35/35`, including `normalizes_bare_domains_without_bypassing_scheme_allowlist` and `formats_friendly_app_labels`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_EXIT=0`, `DisplayVersion=0.13.0`, user `config.toml` SHA-256 unchanged), `FORBIDDEN_LABEL_COUNT=0`: **PASS**
+- Live **Corners** effortless app-picker QA (`qa_cfg2.toml`, 144 DPI): lazy Start Menu scan populated `61` apps in `360 ms` on first Corners visit; picked `Brave` (auto-committed to listbox row & saved `brave.exe` to TOML); typed `youtube.com` (auto-normalized to `https://youtube.com` & saved to TOML); 144-DPI visual inspection of `p0_home.png`, `p1_sliders.png`, `p2_corners_app.png`, `p2_corners_url.png` confirmed zero clipping or overlap: **PASS**
+- Physical finger hold-`Alt` + bottom-edge brightness slide and interactive `Other app...` file-picker dialog click-through: **NOT VERIFIED** (requires human input).

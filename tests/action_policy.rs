@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use edgetap::config::{validate_launch_target, validate_url_target};
+use edgetap::config::{
+    friendly_app_label, normalize_website_input, validate_launch_target, validate_url_target,
+};
 
 #[test]
 fn rejects_shell_interpreters_scripts_and_chaining() {
@@ -38,6 +40,56 @@ fn enforces_url_scheme_allowlist() {
     let mut extra = BTreeSet::new();
     extra.insert("ms-settings".to_string());
     assert!(validate_url_target("ms-settings:devices-touchpad", &extra).is_ok());
+}
+
+#[test]
+fn normalizes_bare_domains_without_bypassing_scheme_allowlist() {
+    let empty = BTreeSet::new();
+    assert_eq!(
+        normalize_website_input("youtube.com"),
+        "https://youtube.com"
+    );
+    assert_eq!(
+        normalize_website_input("  www.github.com/org/repo  "),
+        "https://www.github.com/org/repo"
+    );
+    assert_eq!(
+        normalize_website_input("localhost:8080"),
+        "https://localhost:8080"
+    );
+    assert_eq!(
+        normalize_website_input("http://example.com"),
+        "http://example.com"
+    );
+    assert_eq!(normalize_website_input(""), "");
+    assert_eq!(
+        normalize_website_input("javascript:alert(1)"),
+        "javascript:alert(1)"
+    );
+    assert!(validate_url_target(&normalize_website_input("youtube.com"), &empty).is_ok());
+    assert!(validate_url_target(&normalize_website_input("javascript:alert(1)"), &empty).is_err());
+    assert!(validate_url_target(&normalize_website_input("file:///C:/a"), &empty).is_err());
+    assert!(validate_url_target(&normalize_website_input("not a url"), &empty).is_err());
+}
+
+#[test]
+fn formats_friendly_app_labels() {
+    let known = vec![(
+        "Google Chrome".to_string(),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
+    )];
+    assert_eq!(
+        friendly_app_label(
+            r"c:\program files\google\chrome\application\chrome.exe",
+            &known
+        ),
+        "Google Chrome"
+    );
+    assert_eq!(friendly_app_label("notepad.exe", &known), "Notepad");
+    assert_eq!(friendly_app_label("calc.exe", &[]), "Calculator");
+    assert_eq!(friendly_app_label(r"D:\Apps\mytool.exe", &[]), "Mytool");
+    assert_eq!(friendly_app_label(r"D:\Apps\MyEditor.exe", &[]), "MyEditor");
+    assert_eq!(friendly_app_label("", &[]), "No app chosen");
 }
 
 #[cfg(windows)]

@@ -979,6 +979,80 @@ pub fn validate_launch_target(exe: &str, args: &[String]) -> Result<(), String> 
     Ok(())
 }
 
+/// Everyday built-in Windows apps offered at the top of the Corner app picker.
+pub const BUILT_IN_APPS: [(&str, &str); 5] = [
+    ("Calculator", "calc.exe"),
+    ("Notepad", "notepad.exe"),
+    ("Paint", "mspaint.exe"),
+    ("File Explorer", "explorer.exe"),
+    ("Task Manager", "Taskmgr.exe"),
+];
+
+/// Turn a user-typed website like `youtube.com` into `https://youtube.com` while leaving
+/// explicit schemes (including disallowed ones like `javascript:` or `file:`) untouched so
+/// `validate_url_target` still enforces the strict allowlist.
+pub fn normalize_website_input(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return trimmed.to_string();
+    }
+    if let Some((left, right)) = trimmed.split_once(':') {
+        let is_host_port = !right.is_empty()
+            && right.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && (left.contains('.') || left.eq_ignore_ascii_case("localhost"));
+        if is_host_port && !trimmed.chars().any(char::is_whitespace) {
+            return format!("https://{trimmed}");
+        }
+        return trimmed.to_string();
+    }
+    if !trimmed.chars().any(char::is_whitespace) && trimmed.contains('.') {
+        return format!("https://{trimmed}");
+    }
+    trimmed.to_string()
+}
+
+/// Format an executable path or name as a short, friendly label (e.g. `Google Chrome`, `Notepad`).
+pub fn friendly_app_label(exe: &str, known_apps: &[(String, String)]) -> String {
+    let trimmed = exe.trim();
+    if trimmed.is_empty() {
+        return "No app chosen".to_string();
+    }
+    if let Some((name, _)) = known_apps
+        .iter()
+        .find(|(_, k_exe)| k_exe.eq_ignore_ascii_case(trimmed))
+    {
+        return name.clone();
+    }
+    let file_name = Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed);
+    if let Some((name, _)) = BUILT_IN_APPS
+        .iter()
+        .find(|(_, b_exe)| b_exe.eq_ignore_ascii_case(file_name))
+    {
+        return (*name).to_string();
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file_name)
+        .trim();
+    if stem.is_empty() {
+        return trimmed.to_string();
+    }
+    if stem
+        .chars()
+        .all(|c| !c.is_ascii_alphabetic() || c.is_ascii_lowercase())
+    {
+        let mut chars = stem.chars();
+        if let Some(first) = chars.next() {
+            return format!("{}{}", first.to_ascii_uppercase(), chars.as_str());
+        }
+    }
+    stem.to_string()
+}
+
 /// Validate a URL against `http`, `https`, and any configured extra scheme allowlist.
 pub fn validate_url_target(url: &str, extra_schemes: &BTreeSet<String>) -> Result<String, String> {
     let trimmed = url.trim();
