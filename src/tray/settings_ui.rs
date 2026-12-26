@@ -12,37 +12,48 @@ use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
 
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD,
-    FillRect, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID, RoundRect,
-    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION,
+    FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, FillRect, HBRUSH, HDC,
+    HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID, Polyline, RDW_ALLCHILDREN,
+    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, RoundRect, SRCCOPY, ScreenToClient, SelectObject,
+    SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, STGM_READ,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
     SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
     ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetSystemMetrics,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL,
-    LBS_NOTIFY, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MINMAXINFO, MessageBoxW,
-    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT,
-    WM_SETICON, WM_SIZE, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    BS_AUTOCHECKBOX, BS_OWNERDRAW, CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos,
+    GetDlgCtrlID, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, HICON,
+    HMENU, ICON_BIG, ICON_SMALL, IDC_HAND, KillTimer, LBS_NOTIFY, LoadCursorW, MB_ICONERROR,
+    MB_ICONQUESTION, MB_OK, MB_YESNO, MINMAXINFO, MessageBoxW, RegisterClassW, SM_CXSCREEN,
+    SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SETREDRAW,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_NAV_ANIM: usize = 7001;
 use windows::core::{Interface, PCSTR, PCWSTR};
 
 use crate::app::{AppController, is_autostart_enabled, set_autostart_enabled, trim_working_set};
@@ -60,11 +71,22 @@ const COL_SIDEBAR_ACTIVE: COLORREF = COLORREF(0x003B_291E); // #1E293B active it
 const COL_SIDEBAR_HOVER: COLORREF = COLORREF(0x0038_2419); // #192438 hover item
 const COL_SIDEBAR_MUTED: COLORREF = COLORREF(0x00B8_A394); // #94A3B8 inactive nav
 const COL_ACCENT_TEAL: COLORREF = COLORREF(0x00A6_B814); // #14B8A6 teal
-const COL_CANVAS_BG: COLORREF = COLORREF(0x00FC_FAF8); // #F8FAFC canvas
+const COL_CANVAS_BG: COLORREF = COLORREF(0x00F6_F2EE); // #EEF2F6 cool modern surface
 const COL_CARD_BG: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF card
-const COL_CARD_BORDER: COLORREF = COLORREF(0x00F0_E8E2); // #E2E8F0 border
-const COL_FOOTER_BG: COLORREF = COLORREF(0x00F9_F5F1); // #F1F5F9 footer
+const COL_CARD_SHADOW: COLORREF = COLORREF(0x00E8_E0D8); // #D8E0E8 subtle elevation shadow
+const COL_CARD_BORDER: COLORREF = COLORREF(0x00EC_E4DC); // #DCE4EC crisp hairline
+const COL_FOOTER_BG: COLORREF = COLORREF(0x00FA_F6F2); // #F2F6FA footer
 const COL_FOOTER_BORDER: COLORREF = COLORREF(0x00E1_D5CB); // #CBD5E1 divider
+const COL_BTN_PRIMARY: COLORREF = COLORREF(0x0088_940D); // #0D9488 primary teal
+const COL_BTN_PRIMARY_PRESS: COLORREF = COLORREF(0x006E_760F); // #0F766E pressed teal
+const COL_BTN_SEC_PRESS: COLORREF = COLORREF(0x00F0_E8E2); // #E2E8F0 pressed neutral
+const COL_BTN_SEC_BORDER: COLORREF = COLORREF(0x00DB_CDC2); // #C2CDDB neutral border
+const COL_BTN_DANGER_BG: COLORREF = COLORREF(0x00F2_F2FE); // #FEF2F2 soft danger
+const COL_BTN_DANGER_PRESS: COLORREF = COLORREF(0x00E2_E2FE); // #FEE2E2 pressed danger
+const COL_BTN_DANGER_BORDER: COLORREF = COLORREF(0x00CA_CAFE); // #FECACA danger border
+const COL_BADGE_ON_HOVER: COLORREF = COLORREF(0x0069_9605); // #059669
+const COL_BADGE_PAUSED_HOVER: COLORREF = COLORREF(0x0006_77D9); // #D97706
+const COL_BADGE_OFF_HOVER: COLORREF = COLORREF(0x001C_1CB9); // #B91C1C
 const COL_TEXT_DARK: COLORREF = COLORREF(0x002A_170F); // #0F172A
 const COL_TEXT_MUTED: COLORREF = COLORREF(0x008B_7464); // #64748B
 const COL_TEXT_LIGHT: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF
@@ -339,7 +361,8 @@ fn class_name() -> &'static [u16] {
     N.get_or_init(|| "EdgeTapAppWindowV8\0".encode_utf16().collect())
 }
 fn create_font_s(height_96: i32, dpi: u32, weight: i32) -> HFONT {
-    let face = wide("Segoe UI");
+    // Windows 11 native smooth variable font; GDI falls back seamlessly to Segoe UI on older builds.
+    let face = wide("Segoe UI Variable Text");
     unsafe {
         CreateFontW(
             scale_dpi(height_96, dpi),
@@ -367,6 +390,15 @@ fn enable_dark_caption(hwnd: HWND) {
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             (&dark as *const i32).cast(),
             std::mem::size_of::<i32>() as u32,
+        )
+    };
+    let round = DWMWCP_ROUND;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&round).cast(),
+            std::mem::size_of_val(&round) as u32,
         )
     };
 }
@@ -772,6 +804,9 @@ struct AppUiState {
     callbacks: UiCallbacks,
     active_page: usize,
     hover_page: Option<usize>,
+    hover_badge: bool,
+    tracking_mouse: bool,
+    nav_anim_y: f32,
     status_tone: u8,
     badge_state: u8,
     draft_cfg: EdgeTapConfig,
@@ -1128,7 +1163,7 @@ fn apply_layout_unlocked(hwnd: HWND) {
         };
         let _ = unsafe { SetWindowPos(e.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
 pub fn active_hwnd() -> Option<HWND> {
@@ -1138,6 +1173,7 @@ pub fn active_hwnd() -> Option<HWND> {
 pub fn close_and_dispose() {
     let taken = APP_UI.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.take()));
     if let Some(ui) = taken {
+        let _ = unsafe { KillTimer(Some(ui.hwnd), TIMER_NAV_ANIM) };
         let _ = unsafe { DestroyWindow(ui.hwnd) };
         ui.dispose_gdi();
     }
@@ -1384,14 +1420,17 @@ fn switch_page_unlocked(new_page: usize) {
         let mut g = c.try_borrow_mut().ok()?;
         let ui = g.as_mut()?;
         ui.active_page = p;
+        let target_y = (NAV_Y0 + p as i32 * (NAV_H + NAV_GAP)) as f32;
+        let need_anim = (ui.nav_anim_y - target_y).abs() >= 0.5;
         Some((
             ui.hwnd,
             ui.page_ctrls.clone(),
             ui.selected_slot,
             get_sel(ui.cmb_act_type),
+            need_anim,
         ))
     });
-    let Some((hwnd, lists, slot, act_type)) = snap else {
+    let Some((hwnd, lists, slot, act_type, need_anim)) = snap else {
         return;
     };
     if p == 2 {
@@ -1409,6 +1448,10 @@ fn switch_page_unlocked(new_page: usize) {
     } else {
         act_type
     };
+    // Batch hide/show under WM_SETREDRAW so page switches flip in one tear-free frame.
+    unsafe {
+        SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0)));
+    }
     for (idx, ctrls) in lists.iter().enumerate() {
         let cmd = if idx == p { SW_SHOW } else { SW_HIDE };
         for &h in ctrls {
@@ -1419,7 +1462,18 @@ fn switch_page_unlocked(new_page: usize) {
     if p == 0 || p == 4 {
         refresh_live_status_from_external();
     }
-    let _ = unsafe { InvalidateRect(Some(hwnd), None, true) };
+    unsafe {
+        SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+        );
+        if need_anim {
+            let _ = SetTimer(Some(hwnd), TIMER_NAV_ANIM, 16, None);
+        }
+    }
 }
 
 fn load_slot_into_editor_unlocked(slot_idx: usize) {
@@ -2370,6 +2424,7 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
         ];
 
         let old_f = SelectObject(hdc, HGDIOBJ(ui.font_small.0));
+        let zone_r = scale_dpi(8, d);
         SetBkMode(hdc, TRANSPARENT);
         for (edge, rc) in strips {
             if rc.right <= rc.left || rc.bottom <= rc.top {
@@ -2378,8 +2433,14 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
             let (col, lbl) = edge_effective_color(ui, edge);
             if !lbl.is_empty() || edge == Edge::Right || edge == Edge::Bottom {
                 let br = CreateSolidBrush(col);
-                FillRect(hdc, &rc, br);
+                let pn = CreatePen(PS_SOLID, 1, col);
+                let ob_z = SelectObject(hdc, HGDIOBJ(br.0));
+                let op_z = SelectObject(hdc, HGDIOBJ(pn.0));
+                let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, zone_r, zone_r);
+                SelectObject(hdc, ob_z);
+                SelectObject(hdc, op_z);
                 let _ = DeleteObject(HGDIOBJ(br.0));
+                let _ = DeleteObject(HGDIOBJ(pn.0));
                 if !lbl.is_empty()
                     && (rc.right - rc.left) >= scale_dpi(22, d)
                     && (rc.bottom - rc.top) >= scale_dpi(14, d)
@@ -2398,6 +2459,9 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
         }
 
         let br_cor = CreateSolidBrush(COL_CORNER_FILL);
+        let pn_cor = CreatePen(PS_SOLID, 1, COL_CORNER_FILL);
+        let ob_c = SelectObject(hdc, HGDIOBJ(br_cor.0));
+        let op_c = SelectObject(hdc, HGDIOBJ(pn_cor.0));
         for (c_lbl, cr) in [
             (
                 "TL",
@@ -2437,7 +2501,7 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
             ),
         ] {
             if cr.right > cr.left && cr.bottom > cr.top {
-                FillRect(hdc, &cr, br_cor);
+                let _ = RoundRect(hdc, cr.left, cr.top, cr.right, cr.bottom, zone_r, zone_r);
                 if (cr.right - cr.left) >= scale_dpi(22, d)
                     && (cr.bottom - cr.top) >= scale_dpi(16, d)
                 {
@@ -2453,7 +2517,10 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
                 }
             }
         }
+        SelectObject(hdc, ob_c);
+        SelectObject(hdc, op_c);
         let _ = DeleteObject(HGDIOBJ(br_cor.0));
+        let _ = DeleteObject(HGDIOBJ(pn_cor.0));
 
         SetTextColor(hdc, COL_TEXT_LIGHT);
         let mut center_rc = RECT {
@@ -2479,6 +2546,287 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, x96: i32, y96: i32, w96: i32, h96: i
     }
 }
 
+fn draw_nav_icon(hdc: HDC, idx: usize, x: i32, y: i32, d: u32, col: COLORREF) {
+    let s = |v: i32| scale_dpi(v, d);
+    let pen_w = s(1).max(1);
+    unsafe {
+        let pen = CreatePen(PS_SOLID, pen_w, col);
+        let null_br = CreateSolidBrush(COL_SIDEBAR_BG);
+        let op = SelectObject(hdc, HGDIOBJ(pen.0));
+        let ob = SelectObject(hdc, HGDIOBJ(null_br.0));
+        match idx {
+            // Home icon
+            0 => {
+                let roof = [
+                    POINT {
+                        x: x + s(1),
+                        y: y + s(7),
+                    },
+                    POINT {
+                        x: x + s(7),
+                        y: y + s(2),
+                    },
+                    POINT {
+                        x: x + s(13),
+                        y: y + s(7),
+                    },
+                ];
+                let _ = Polyline(hdc, &roof);
+                let base = [
+                    POINT {
+                        x: x + s(3),
+                        y: y + s(6),
+                    },
+                    POINT {
+                        x: x + s(3),
+                        y: y + s(12),
+                    },
+                    POINT {
+                        x: x + s(11),
+                        y: y + s(12),
+                    },
+                    POINT {
+                        x: x + s(11),
+                        y: y + s(6),
+                    },
+                ];
+                let _ = Polyline(hdc, &base);
+            }
+            // Sliders icon
+            1 => {
+                for (row_y, knob_x) in [(3, 5), (7, 10), (11, 6)] {
+                    let line = [
+                        POINT {
+                            x: x + s(1),
+                            y: y + s(row_y),
+                        },
+                        POINT {
+                            x: x + s(13),
+                            y: y + s(row_y),
+                        },
+                    ];
+                    let _ = Polyline(hdc, &line);
+                    let _ = Ellipse(
+                        hdc,
+                        x + s(knob_x - 2),
+                        y + s(row_y - 2),
+                        x + s(knob_x + 2),
+                        y + s(row_y + 2),
+                    );
+                }
+            }
+            // Corners icon (4 crisp corner brackets)
+            2 => {
+                let tl = [
+                    POINT {
+                        x: x + s(1),
+                        y: y + s(5),
+                    },
+                    POINT {
+                        x: x + s(1),
+                        y: y + s(2),
+                    },
+                    POINT {
+                        x: x + s(5),
+                        y: y + s(2),
+                    },
+                ];
+                let tr = [
+                    POINT {
+                        x: x + s(9),
+                        y: y + s(2),
+                    },
+                    POINT {
+                        x: x + s(13),
+                        y: y + s(2),
+                    },
+                    POINT {
+                        x: x + s(13),
+                        y: y + s(5),
+                    },
+                ];
+                let bl = [
+                    POINT {
+                        x: x + s(1),
+                        y: y + s(9),
+                    },
+                    POINT {
+                        x: x + s(1),
+                        y: y + s(12),
+                    },
+                    POINT {
+                        x: x + s(5),
+                        y: y + s(12),
+                    },
+                ];
+                let br = [
+                    POINT {
+                        x: x + s(9),
+                        y: y + s(12),
+                    },
+                    POINT {
+                        x: x + s(13),
+                        y: y + s(12),
+                    },
+                    POINT {
+                        x: x + s(13),
+                        y: y + s(9),
+                    },
+                ];
+                let _ = Polyline(hdc, &tl);
+                let _ = Polyline(hdc, &tr);
+                let _ = Polyline(hdc, &bl);
+                let _ = Polyline(hdc, &br);
+            }
+            // Zones icon (rounded touchpad outline)
+            3 => {
+                let _ = RoundRect(hdc, x + s(1), y + s(2), x + s(13), y + s(12), s(3), s(3));
+                let mid = [
+                    POINT {
+                        x: x + s(4),
+                        y: y + s(10),
+                    },
+                    POINT {
+                        x: x + s(10),
+                        y: y + s(10),
+                    },
+                ];
+                let _ = Polyline(hdc, &mid);
+            }
+            // Advanced icon (gear-ring)
+            _ => {
+                let _ = Ellipse(hdc, x + s(2), y + s(2), x + s(12), y + s(12));
+                let _ = Ellipse(hdc, x + s(5), y + s(5), x + s(9), y + s(9));
+            }
+        }
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+        let _ = DeleteObject(HGDIOBJ(null_br.0));
+    }
+}
+
+fn badge_rect(client: &RECT, d: u32) -> RECT {
+    let bx2 = client.right - scale_dpi(24, d);
+    RECT {
+        left: bx2 - scale_dpi(84, d),
+        top: scale_dpi(20, d),
+        right: bx2,
+        bottom: scale_dpi(46, d),
+    }
+}
+
+fn hit_test_badge(x: i32, y: i32, client: &RECT, d: u32) -> bool {
+    let r = badge_rect(client, d);
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+fn draw_modern_button(ui: &AppUiState, dis: &DRAWITEMSTRUCT) {
+    let d = ui.dpi;
+    let id = dis.CtlID as usize;
+    let rc = dis.rcItem;
+    let pressed = (dis.itemState.0 & ODS_SELECTED.0) != 0;
+    let focused = (dis.itemState.0 & ODS_FOCUS.0) != 0;
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(ui.hwnd, &mut client) };
+    let mut btn_rc = RECT::default();
+    let _ = unsafe { GetWindowRect(dis.hwndItem, &mut btn_rc) };
+    let mut pt = POINT {
+        x: btn_rc.left,
+        y: btn_rc.top,
+    };
+    let _ = unsafe { ScreenToClient(ui.hwnd, &mut pt) };
+    let ftr_y = (client.bottom - scale_dpi(WIN_H - FOOTER_Y, d)).max(scale_dpi(HDR_H, d));
+    let outer_bg = if pt.y >= ftr_y {
+        ui.br_footer
+    } else {
+        ui.br_card
+    };
+
+    let (fill_col, border_col, text_col, use_bold) = if id == ID_BTN_SAVE {
+        (
+            if pressed {
+                COL_BTN_PRIMARY_PRESS
+            } else {
+                COL_BTN_PRIMARY
+            },
+            if pressed {
+                COL_BTN_PRIMARY_PRESS
+            } else {
+                COL_BTN_PRIMARY
+            },
+            COL_TEXT_LIGHT,
+            true,
+        )
+    } else if id == ID_BTN_UNINSTALL_APP {
+        (
+            if pressed {
+                COL_BTN_DANGER_PRESS
+            } else {
+                COL_BTN_DANGER_BG
+            },
+            COL_BTN_DANGER_BORDER,
+            COL_STATUS_ERR,
+            false,
+        )
+    } else {
+        (
+            if pressed {
+                COL_BTN_SEC_PRESS
+            } else {
+                COL_CARD_BG
+            },
+            if focused {
+                COL_ACCENT_TEAL
+            } else {
+                COL_BTN_SEC_BORDER
+            },
+            COL_TEXT_DARK,
+            false,
+        )
+    };
+
+    let hdc = dis.hDC;
+    unsafe {
+        FillRect(hdc, &rc, outer_bg);
+        let br = CreateSolidBrush(fill_col);
+        let pen = CreatePen(PS_SOLID, scale_dpi(1, d).max(1), border_col);
+        let ob = SelectObject(hdc, HGDIOBJ(br.0));
+        let op = SelectObject(hdc, HGDIOBJ(pen.0));
+        let r = scale_dpi(7, d);
+        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, r, r);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(HGDIOBJ(br.0));
+        let _ = DeleteObject(HGDIOBJ(pen.0));
+
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, text_col);
+        let of = SelectObject(
+            hdc,
+            HGDIOBJ(if use_bold {
+                ui.font_bold.0
+            } else {
+                ui.font_reg.0
+            }),
+        );
+        let txt = get_txt(dis.hwndItem);
+        let mut tw = draw_w(&txt);
+        let mut tr = rc;
+        if pressed {
+            tr.top += scale_dpi(1, d);
+            tr.bottom += scale_dpi(1, d);
+        }
+        let _ = DrawTextW(
+            hdc,
+            &mut tw,
+            &mut tr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(hdc, of);
+    }
+}
+
 fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
     let d = ui.dpi;
     let (_, _, ox_px, oy_px) = content_offsets(client, d);
@@ -2486,10 +2834,29 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
     let cx = |px96: i32| scale_dpi(px96, d) + ox_px;
     let cy = |py96: i32| scale_dpi(py96, d) + oy_px;
     let card = |x: i32, y: i32, w: i32, h: i32| unsafe {
+        let r = scale_dpi(14, d);
+        let sh_off = scale_dpi(2, d).max(1);
+        let pen_sh = CreatePen(PS_SOLID, 1, COL_CARD_SHADOW);
+        let br_sh = CreateSolidBrush(COL_CARD_SHADOW);
+        let ops = SelectObject(hdc, HGDIOBJ(pen_sh.0));
+        let obs = SelectObject(hdc, HGDIOBJ(br_sh.0));
+        let _ = RoundRect(
+            hdc,
+            cx(x),
+            cy(y) + sh_off,
+            cx(x) + scale_dpi(w, d),
+            cy(y) + scale_dpi(h, d) + sh_off,
+            r,
+            r,
+        );
+        SelectObject(hdc, obs);
+        SelectObject(hdc, ops);
+        let _ = DeleteObject(HGDIOBJ(pen_sh.0));
+        let _ = DeleteObject(HGDIOBJ(br_sh.0));
+
         let pen = CreatePen(PS_SOLID, 1, COL_CARD_BORDER);
         let op = SelectObject(hdc, HGDIOBJ(pen.0));
         let ob = SelectObject(hdc, HGDIOBJ(ui.br_card.0));
-        let r = scale_dpi(10, d);
         let _ = RoundRect(
             hdc,
             cx(x),
@@ -2530,18 +2897,45 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
         );
 
         let (badge_col, badge_txt) = match ui.badge_state {
-            2 => (COL_STATUS_ERR, "OFF"),
-            1 => (COL_STATUS_WARN, "PAUSED"),
-            _ => (COL_CORNER_FILL, "ON"),
+            2 => (
+                if ui.hover_badge {
+                    COL_BADGE_OFF_HOVER
+                } else {
+                    COL_STATUS_ERR
+                },
+                "OFF",
+            ),
+            1 => (
+                if ui.hover_badge {
+                    COL_BADGE_PAUSED_HOVER
+                } else {
+                    COL_STATUS_WARN
+                },
+                "PAUSED",
+            ),
+            _ => (
+                if ui.hover_badge {
+                    COL_BADGE_ON_HOVER
+                } else {
+                    COL_CORNER_FILL
+                },
+                "ON",
+            ),
         };
         let br_badge = CreateSolidBrush(badge_col);
         let pen_badge = CreatePen(PS_SOLID, 1, badge_col);
         let ob = SelectObject(hdc, HGDIOBJ(br_badge.0));
         let op = SelectObject(hdc, HGDIOBJ(pen_badge.0));
-        let bx2 = client.right - scale_dpi(24, d);
-        let bx1 = bx2 - scale_dpi(84, d);
-        let (by1, by2) = (scale_dpi(20, d), scale_dpi(46, d));
-        let _ = RoundRect(hdc, bx1, by1, bx2, by2, scale_dpi(12, d), scale_dpi(12, d));
+        let mut b_rc = badge_rect(client, d);
+        let _ = RoundRect(
+            hdc,
+            b_rc.left,
+            b_rc.top,
+            b_rc.right,
+            b_rc.bottom,
+            scale_dpi(13, d),
+            scale_dpi(13, d),
+        );
         SelectObject(hdc, ob);
         SelectObject(hdc, op);
         let _ = DeleteObject(HGDIOBJ(br_badge.0));
@@ -2557,12 +2951,6 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
                 COL_TEXT_LIGHT
             },
         );
-        let mut b_rc = RECT {
-            left: bx1,
-            top: by1,
-            right: bx2,
-            bottom: by2,
-        };
         let mut bt = draw_w(badge_txt);
         let _ = DrawTextW(
             hdc,
@@ -2582,6 +2970,44 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             },
             ui.br_sidebar,
         );
+
+        // Smooth sliding active-tab highlight & teal indicator pill.
+        let ay1 = scale_dpi(ui.nav_anim_y.round() as i32, d);
+        let ay2 = ay1 + scale_dpi(NAV_H, d);
+        let act_rc = RECT {
+            left: scale_dpi(10, d),
+            top: ay1,
+            right: sb_w - scale_dpi(10, d),
+            bottom: ay2,
+        };
+        let bi_act = CreateSolidBrush(COL_SIDEBAR_ACTIVE);
+        let pi_act = CreatePen(PS_SOLID, 1, COL_SIDEBAR_ACTIVE);
+        let o1a = SelectObject(hdc, HGDIOBJ(bi_act.0));
+        let o2a = SelectObject(hdc, HGDIOBJ(pi_act.0));
+        let _ = RoundRect(
+            hdc,
+            act_rc.left,
+            act_rc.top,
+            act_rc.right,
+            act_rc.bottom,
+            scale_dpi(8, d),
+            scale_dpi(8, d),
+        );
+        SelectObject(hdc, o1a);
+        SelectObject(hdc, o2a);
+        let _ = DeleteObject(HGDIOBJ(bi_act.0));
+        let _ = DeleteObject(HGDIOBJ(pi_act.0));
+        FillRect(
+            hdc,
+            &RECT {
+                left: act_rc.left,
+                top: ay1 + scale_dpi(10, d),
+                right: act_rc.left + scale_dpi(3, d),
+                bottom: ay2 - scale_dpi(10, d),
+            },
+            br_acc,
+        );
+
         for (idx, lbl) in NAV_LABELS.iter().enumerate() {
             let y1 = scale_dpi(NAV_Y0 + idx as i32 * (NAV_H + NAV_GAP), d);
             let y2 = y1 + scale_dpi(NAV_H, d);
@@ -2593,14 +3019,9 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
             };
             let is_active = idx == ui.active_page;
             let is_hover = ui.hover_page == Some(idx) && !is_active;
-            if is_active || is_hover {
-                let col = if is_active {
-                    COL_SIDEBAR_ACTIVE
-                } else {
-                    COL_SIDEBAR_HOVER
-                };
-                let bi = CreateSolidBrush(col);
-                let pi = CreatePen(PS_SOLID, 1, col);
+            if is_hover {
+                let bi = CreateSolidBrush(COL_SIDEBAR_HOVER);
+                let pi = CreatePen(PS_SOLID, 1, COL_SIDEBAR_HOVER);
                 let o1 = SelectObject(hdc, HGDIOBJ(bi.0));
                 let o2 = SelectObject(hdc, HGDIOBJ(pi.0));
                 let _ = RoundRect(
@@ -2609,26 +3030,29 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
                     irc.top,
                     irc.right,
                     irc.bottom,
-                    scale_dpi(6, d),
-                    scale_dpi(6, d),
+                    scale_dpi(8, d),
+                    scale_dpi(8, d),
                 );
                 SelectObject(hdc, o1);
                 SelectObject(hdc, o2);
                 let _ = DeleteObject(HGDIOBJ(bi.0));
                 let _ = DeleteObject(HGDIOBJ(pi.0));
             }
-            if is_active {
-                FillRect(
-                    hdc,
-                    &RECT {
-                        left: irc.left,
-                        top: y1 + scale_dpi(9, d),
-                        right: irc.left + scale_dpi(3, d),
-                        bottom: y2 - scale_dpi(9, d),
-                    },
-                    br_acc,
-                );
-            }
+            let fg = if is_active {
+                COL_TEXT_LIGHT
+            } else if is_hover {
+                COL_TEXT_TEAL_LIGHT
+            } else {
+                COL_SIDEBAR_MUTED
+            };
+            draw_nav_icon(
+                hdc,
+                idx,
+                scale_dpi(22, d),
+                y1 + (y2 - y1 - scale_dpi(14, d)) / 2,
+                d,
+                if is_active { COL_ACCENT_TEAL } else { fg },
+            );
             SelectObject(
                 hdc,
                 HGDIOBJ(if is_active {
@@ -2637,16 +3061,9 @@ fn paint_window(ui: &AppUiState, hdc: HDC, client: &RECT) {
                     ui.font_reg.0
                 }),
             );
-            SetTextColor(
-                hdc,
-                if is_active {
-                    COL_TEXT_LIGHT
-                } else {
-                    COL_SIDEBAR_MUTED
-                },
-            );
+            SetTextColor(hdc, fg);
             let mut tr = RECT {
-                left: scale_dpi(26, d),
+                left: scale_dpi(46, d),
                 top: y1,
                 right: irc.right - scale_dpi(8, d),
                 bottom: y2,
@@ -2825,29 +3242,181 @@ unsafe extern "system" fn app_wnd_proc(
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
             let mut client = RECT::default();
             let _ = unsafe { GetClientRect(hwnd, &mut client) };
+            let w = (client.right - client.left).max(1);
+            let h = (client.bottom - client.top).max(1);
+            // Offscreen double buffer eliminates flicker during hover, resize, and animations.
+            let mem_dc = unsafe { CreateCompatibleDC(Some(hdc)) };
+            let mem_bmp = unsafe { CreateCompatibleBitmap(hdc, w, h) };
+            if !mem_dc.is_invalid() && !mem_bmp.is_invalid() {
+                let old_bmp = unsafe { SelectObject(mem_dc, HGDIOBJ(mem_bmp.0)) };
+                APP_UI.with(|c| {
+                    if let Ok(g) = c.try_borrow() {
+                        if let Some(ui) = g.as_ref() {
+                            paint_window(ui, mem_dc, &client);
+                        }
+                    }
+                });
+                let _ = unsafe { BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY) };
+                unsafe {
+                    SelectObject(mem_dc, old_bmp);
+                    let _ = DeleteObject(HGDIOBJ(mem_bmp.0));
+                    let _ = DeleteDC(mem_dc);
+                }
+            } else {
+                APP_UI.with(|c| {
+                    if let Ok(g) = c.try_borrow() {
+                        if let Some(ui) = g.as_ref() {
+                            paint_window(ui, hdc, &client);
+                        }
+                    }
+                });
+            }
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_NAV_ANIM {
+                let res = APP_UI.with(|c| {
+                    let mut g = c.try_borrow_mut().ok()?;
+                    let ui = g.as_mut()?;
+                    let target = (NAV_Y0 + ui.active_page as i32 * (NAV_H + NAV_GAP)) as f32;
+                    let delta = target - ui.nav_anim_y;
+                    let done = delta.abs() < 0.8;
+                    if done {
+                        ui.nav_anim_y = target;
+                    } else {
+                        ui.nav_anim_y += delta * 0.36;
+                    }
+                    Some((ui.dpi, done))
+                });
+                if let Some((d, done)) = res {
+                    let mut client = RECT::default();
+                    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+                    let ftr_y =
+                        (client.bottom - scale_dpi(WIN_H - FOOTER_Y, d)).max(scale_dpi(HDR_H, d));
+                    let rc = RECT {
+                        left: 0,
+                        top: scale_dpi(HDR_H, d),
+                        right: scale_dpi(SIDEBAR_W, d),
+                        bottom: ftr_y,
+                    };
+                    let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rc), false) };
+                    if done {
+                        let _ = unsafe { KillTimer(Some(hwnd), TIMER_NAV_ANIM) };
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DRAWITEM => {
+            let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
             APP_UI.with(|c| {
                 if let Ok(g) = c.try_borrow() {
                     if let Some(ui) = g.as_ref() {
-                        paint_window(ui, hdc, &client);
+                        draw_modern_button(ui, dis);
                     }
                 }
             });
-            let _ = unsafe { EndPaint(hwnd, &ps) };
-            LRESULT(0)
+            LRESULT(1)
+        }
+        WM_SETCURSOR => {
+            let target = HWND(wparam.0 as *mut c_void);
+            let mut want_hand = false;
+            if target == hwnd {
+                let mut pt = POINT::default();
+                let mut client = RECT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok()
+                    && unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool()
+                    && unsafe { GetClientRect(hwnd, &mut client) }.is_ok()
+                {
+                    let d = APP_UI
+                        .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|u| u.dpi)))
+                        .unwrap_or(96);
+                    want_hand = hit_test_nav(pt.x, pt.y, d).is_some()
+                        || hit_test_badge(pt.x, pt.y, &client, d);
+                }
+            } else {
+                let cid = unsafe { GetDlgCtrlID(target) } as usize;
+                want_hand = matches!(
+                    cid,
+                    ID_BTN_SAVE
+                        | ID_BTN_HIDE
+                        | ID_BTN_RESET
+                        | ID_BTN_BROWSE_APP
+                        | ID_BTN_DIAG
+                        | ID_BTN_DIAG_DXVA2
+                        | ID_BTN_OPEN_TOML
+                        | ID_BTN_OPEN_FOLDER
+                        | ID_BTN_EXIT_APP
+                        | ID_BTN_UNINSTALL_APP
+                );
+            }
+            if want_hand {
+                if let Ok(cur) = unsafe { LoadCursorW(None, IDC_HAND) } {
+                    unsafe { SetCursor(Some(cur)) };
+                    return LRESULT(1);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut client = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut client) };
             let changed = APP_UI.with(|c| {
                 let mut g = c.try_borrow_mut().ok()?;
                 let ui = g.as_mut()?;
-                let h = hit_test_nav(x, y, ui.dpi);
-                if h != ui.hover_page {
-                    ui.hover_page = h;
-                    Some(ui.dpi)
+                if !ui.tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = unsafe { TrackMouseEvent(&mut tme) };
+                    ui.tracking_mouse = true;
+                }
+                let h_nav = hit_test_nav(x, y, ui.dpi);
+                let h_badge = hit_test_badge(x, y, &client, ui.dpi);
+                let nav_chg = h_nav != ui.hover_page;
+                let badge_chg = h_badge != ui.hover_badge;
+                if nav_chg || badge_chg {
+                    ui.hover_page = h_nav;
+                    ui.hover_badge = h_badge;
+                    Some((ui.dpi, nav_chg, badge_chg))
                 } else {
                     None
                 }
+            });
+            if let Some((d, nav_chg, badge_chg)) = changed {
+                if nav_chg {
+                    let ftr_y =
+                        (client.bottom - scale_dpi(WIN_H - FOOTER_Y, d)).max(scale_dpi(HDR_H, d));
+                    let rc = RECT {
+                        left: 0,
+                        top: scale_dpi(HDR_H, d),
+                        right: scale_dpi(SIDEBAR_W, d),
+                        bottom: ftr_y,
+                    };
+                    let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rc), false) };
+                }
+                if badge_chg {
+                    let brc = badge_rect(&client, d);
+                    let _ = unsafe { InvalidateRect(Some(hwnd), Some(&brc), false) };
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            let changed = APP_UI.with(|c| {
+                let mut g = c.try_borrow_mut().ok()?;
+                let ui = g.as_mut()?;
+                ui.tracking_mouse = false;
+                let had = ui.hover_page.is_some() || ui.hover_badge;
+                ui.hover_page = None;
+                ui.hover_badge = false;
+                if had { Some(ui.dpi) } else { None }
             });
             if let Some(d) = changed {
                 let mut client = RECT::default();
@@ -2861,25 +3430,66 @@ unsafe extern "system" fn app_wnd_proc(
                     bottom: ftr_y,
                 };
                 let _ = unsafe { InvalidateRect(Some(hwnd), Some(&rc), false) };
+                let brc = badge_rect(&client, d);
+                let _ = unsafe { InvalidateRect(Some(hwnd), Some(&brc), false) };
             }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let hit = APP_UI.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().and_then(|ui| hit_test_nav(x, y, ui.dpi)))
+            let mut client = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut client) };
+            let action = APP_UI.with(|c| {
+                let g = c.try_borrow().ok()?;
+                let ui = g.as_ref()?;
+                if hit_test_badge(x, y, &client, ui.dpi) {
+                    return Some((
+                        None,
+                        Some((Arc::clone(&ui.controller), ui.callbacks.clone())),
+                    ));
+                }
+                hit_test_nav(x, y, ui.dpi).map(|p| (Some(p), None))
             });
-            if let Some(page) = hit {
-                switch_page_unlocked(page);
+            match action {
+                Some((Some(page), _)) => switch_page_unlocked(page),
+                Some((None, Some((ctrl, cbs)))) => {
+                    let next = !ctrl.is_enabled();
+                    ctrl.set_enabled(next);
+                    (cbs.on_saved)();
+                    refresh_live_status_from_external();
+                    set_status_unlocked(
+                        if next {
+                            "EdgeTap turned on."
+                        } else {
+                            "EdgeTap turned off."
+                        },
+                        u8::from(next),
+                    );
+                }
+                _ => {}
             }
             LRESULT(0)
         }
         m if (WM_SELECT_PAGE..WM_SELECT_PAGE + PAGE_COUNT as u32).contains(&m) => {
             switch_page_unlocked((m - WM_SELECT_PAGE) as usize);
             LRESULT(0)
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let hdc = HDC(wparam.0 as *mut c_void);
+            let brush = APP_UI.with(|c| {
+                let g = c.try_borrow().ok()?;
+                let ui = g.as_ref()?;
+                unsafe {
+                    SetBkColor(hdc, COL_CARD_BG);
+                    SetTextColor(hdc, COL_TEXT_DARK);
+                }
+                Some(ui.br_card)
+            });
+            match brush {
+                Some(b) => LRESULT(b.0 as isize),
+                None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             let hdc = HDC(wparam.0 as *mut c_void);
@@ -3353,7 +3963,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
     unsafe { RegisterClassW(&wc) };
 
     let dpi = unsafe { GetDpiForSystem() }.max(96);
-    let style = WS_OVERLAPPEDWINDOW;
+    let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     let (win_w, win_h) = calc_win_size(WIN_W, WIN_H, style, dpi);
     let scr_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let scr_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
@@ -3425,7 +4035,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
     let ed_st = hid | WS_TABSTOP.0 | WS_BORDER.0 | ES_AUTOHSCROLL as u32;
     let cmb_st = hid | WS_TABSTOP.0 | CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0;
     let chk_st = hid | WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32;
-    let btn_st = hid | WS_TABSTOP.0;
+    let btn_st = hid | WS_TABSTOP.0 | BS_OWNERDRAW as u32;
 
     CREATING_LAYOUT.with(|c| {
         if let Ok(mut v) = c.try_borrow_mut() {
@@ -3474,7 +4084,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         dpi,
         "BUTTON",
         "Reset",
-        base | WS_TABSTOP.0,
+        base | WS_TABSTOP.0 | BS_OWNERDRAW as u32,
         580,
         597,
         76,
@@ -3488,7 +4098,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         dpi,
         "BUTTON",
         "Hide to Tray",
-        base | WS_TABSTOP.0,
+        base | WS_TABSTOP.0 | BS_OWNERDRAW as u32,
         666,
         597,
         108,
@@ -3502,7 +4112,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         dpi,
         "BUTTON",
         "Save",
-        base | WS_TABSTOP.0 | BS_DEFPUSHBUTTON as u32,
+        base | WS_TABSTOP.0 | BS_OWNERDRAW as u32,
         784,
         597,
         94,
@@ -5391,6 +6001,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             callbacks,
             active_page: 0,
             hover_page: None,
+            hover_badge: false,
+            tracking_mouse: false,
+            nav_anim_y: NAV_Y0 as f32,
             status_tone: 0,
             badge_state: 0,
             draft_cfg: init_cfg.clone(),

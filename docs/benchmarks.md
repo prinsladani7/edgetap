@@ -1,15 +1,15 @@
-# EdgeTap Measured Performance Benchmarks (`v0.15.0`)
+# EdgeTap Measured Performance Benchmarks (`v0.16.0`)
 
 All numbers below were measured directly on **Dell Inc. Latitude 5420**, **Windows 11 Pro Build `26320` (x64)**, release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, **no UPX packing**), non-elevated.
 
-## Release Binary & Installer Sizes (`v0.15.0`)
+## Release Binary & Installer Sizes (`v0.16.0`)
 
 | Artifact | Size (bytes) | Size (KB / MB) | Notes |
 |---|---:|---:|---|
-| `edgetap.exe` | `1,369,088` | `1,337.0 KB` (`1.306 MB`) | Left-edge Brightness + Bottom-edge Video Seek (atomic Alt-lift for browsers/YouTube/VLC) + `shell:AppsFolder` picker |
+| `edgetap.exe` | `1,377,280` | `1,345.0 KB` (`1.313 MB`) | Double-buffered smooth Win11 UI, 60 fps sliding sidebar indicator (0% idle CPU), vector icons, owner-drawn rounded buttons, clickable ON/OFF pill |
 | `ptp_probe.exe` | `335,360` | `327.5 KB` (`0.320 MB`) | Precision Touchpad feasibility probe (`16/32/48` icons + manifest + `VERSIONINFO`) |
 | `Setup.exe` / `Uninstall.exe` | `422,912` | `413.0 KB` (`0.403 MB`) | Full-reset automatic uninstaller (default deletes settings, logs, backups, shortcuts, registry & app files) |
-| `EdgeTap-Setup.exe` | `~2.17 MB` (`2.07 MiB`) | — | Standalone single-file installer (only file in `dist\` root; exact size & SHA-256 published in `EdgeTap-Setup.exe.sha256`) |
+| `EdgeTap-Setup.exe` | `~2.18 MB` (`2.08 MiB`) | — | Standalone single-file installer (only file in `dist\` root; exact size & SHA-256 published in `EdgeTap-Setup.exe.sha256`) |
 
 ## Idle Resource Usage: `v0.3.0` → `v0.7.0`
 
