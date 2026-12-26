@@ -40,12 +40,14 @@ corner_width_ratio = 0.18
 corner_height_ratio = 0.18
 
 [extra_edges]
-# Optional slide actions for Left and Top edges:
+# Optional slide actions for Left, Top, and Bottom edges:
 # none | volume | brightness | scroll_vertical | scroll_horizontal | tab_switch | media_seek
 left_action = "none"
 top_action = "none"
+bottom_action = "media_seek"
 left_invert = false
 top_invert = false
+bottom_invert = false
 # Normalized movement per scroll/tab/seek step (0.02..0.25)
 step_ratio = 0.06
 
@@ -61,8 +63,8 @@ update_hz = 12
 
 [brightness]
 enabled = true
-edge = "bottom"
-axis = "horizontal"
+edge = "left"
+axis = "vertical"
 right_increases = true
 percent_per_pad_ratio = 66.0
 minimum_percent = 0

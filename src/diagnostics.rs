@@ -162,12 +162,13 @@ pub fn build_diagnostics_markdown(inp: &DiagnosticsInput<'_>) -> String {
     ));
     let c = &inp.config_report.config;
     s.push_str(&format!(
-        "- Features: osd=`{}`, pause_in_fullscreen=`{}`, pause_hotkey=`{:?}`, left_edge=`{:?}`, top_edge=`{:?}`, excluded_apps_count=`{}`\n",
+        "- Features: osd=`{}`, pause_in_fullscreen=`{}`, pause_hotkey=`{:?}`, left_edge=`{:?}`, top_edge=`{:?}`, bottom_edge=`{:?}`, excluded_apps_count=`{}`\n",
         c.app.show_osd,
         c.app.pause_in_fullscreen,
         c.app.pause_hotkey,
         c.extra_edges.left_action,
         c.extra_edges.top_action,
+        c.extra_edges.bottom_action,
         c.app.excluded_apps.len()
     ));
     if inp.config_report.issues.is_empty() {

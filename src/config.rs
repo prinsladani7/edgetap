@@ -343,8 +343,10 @@ impl Default for AppSection {
 pub struct ExtraEdgesSection {
     pub left_action: EdgeAction,
     pub top_action: EdgeAction,
+    pub bottom_action: EdgeAction,
     pub left_invert: bool,
     pub top_invert: bool,
+    pub bottom_invert: bool,
     pub step_ratio: f32,
 }
 
@@ -353,8 +355,10 @@ impl Default for ExtraEdgesSection {
         Self {
             left_action: EdgeAction::None,
             top_action: EdgeAction::None,
+            bottom_action: EdgeAction::MediaSeek,
             left_invert: false,
             top_invert: false,
+            bottom_invert: false,
             step_ratio: 0.06,
         }
     }
@@ -431,8 +435,8 @@ impl Default for BrightnessSection {
     fn default() -> Self {
         Self {
             enabled: true,
-            edge: Edge::Bottom,
-            axis: Axis::Horizontal,
+            edge: Edge::Left,
+            axis: Axis::Vertical,
             right_increases: true,
             percent_per_pad_ratio: 66.0,
             minimum_percent: 0,

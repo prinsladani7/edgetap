@@ -159,6 +159,7 @@ const ID_CMB_VOL_EDGE: usize = 3022;
 const ID_CMB_BRI_EDGE: usize = 3023;
 const ID_CMB_LEFT_ACT: usize = 3024;
 const ID_CMB_TOP_ACT: usize = 3025;
+const ID_CMB_BOTTOM_ACT: usize = 3026;
 const ID_ED_LEFT: usize = 3030;
 const ID_ED_TOP: usize = 3031;
 const ID_ED_RIGHT: usize = 3032;
@@ -182,7 +183,7 @@ const EDGE_ACTION_LABELS: [&str; 7] = [
     "Scroll Up / Down",
     "Scroll Left / Right",
     "Switch Tabs",
-    "Seek Video",
+    "Video Seek",
 ];
 const ACT_TYPE_LABELS: [&str; 8] = [
     "Do nothing",
@@ -823,6 +824,8 @@ struct AppUiState {
     chk_left_inv: HWND,
     cmb_top_act: HWND,
     chk_top_inv: HWND,
+    cmb_bottom_act: HWND,
+    chk_bottom_inv: HWND,
     ed_step_ratio: HWND,
 
     // Page 2: Corners
@@ -884,6 +887,7 @@ struct AppUiState {
     prev_bri_edge: Edge,
     prev_left_act: EdgeAction,
     prev_top_act: EdgeAction,
+    prev_bottom_act: EdgeAction,
 }
 
 impl AppUiState {
@@ -1676,6 +1680,7 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         ui.prev_bri_edge = cfg.brightness.edge;
         ui.prev_left_act = cfg.extra_edges.left_action;
         ui.prev_top_act = cfg.extra_edges.top_action;
+        ui.prev_bottom_act = cfg.extra_edges.bottom_action;
         Some((
             ui.hwnd,
             ui.selected_slot,
@@ -1703,6 +1708,8 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
             ui.chk_left_inv,
             ui.cmb_top_act,
             ui.chk_top_inv,
+            ui.cmb_bottom_act,
+            ui.chk_bottom_inv,
             ui.ed_step_ratio,
             ui.ed_left,
             ui.ed_top,
@@ -1757,6 +1764,8 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
         chk_left_inv,
         cmb_top_act,
         chk_top_inv,
+        cmb_bottom_act,
+        chk_bottom_inv,
         ed_step_ratio,
         ed_left,
         ed_top,
@@ -1838,6 +1847,11 @@ fn populate_all_fields_unlocked(cfg: &EdgeTapConfig) {
     set_chk(chk_left_inv, cfg.extra_edges.left_invert);
     set_sel(cmb_top_act, edge_action_to_idx(cfg.extra_edges.top_action));
     set_chk(chk_top_inv, cfg.extra_edges.top_invert);
+    set_sel(
+        cmb_bottom_act,
+        edge_action_to_idx(cfg.extra_edges.bottom_action),
+    );
+    set_chk(chk_bottom_inv, cfg.extra_edges.bottom_invert);
     set_txt(
         ed_step_ratio,
         &format!("{:.1}", cfg.extra_edges.step_ratio * 100.0),
@@ -1937,6 +1951,7 @@ fn refresh_preview_unlocked() {
             ui.cmb_bri_edge,
             ui.cmb_left_act,
             ui.cmb_top_act,
+            ui.cmb_bottom_act,
             ui.prev_left,
             ui.prev_top,
             ui.prev_right,
@@ -1960,6 +1975,7 @@ fn refresh_preview_unlocked() {
         cbe,
         cla,
         cta,
+        cba,
         fl,
         ft,
         fr,
@@ -1979,9 +1995,10 @@ fn refresh_preview_unlocked() {
     let (pcw, pch) = (parse_pct(ecw, fcw).max(0.06), parse_pct(ech, fch).max(0.06));
     let (ve, be) = (get_chk(cv), get_chk(cb));
     let (vedge, bedge) = (idx_to_edge(get_sel(cve)), idx_to_edge(get_sel(cbe)));
-    let (la, ta) = (
+    let (la, ta, ba) = (
         idx_to_edge_action(get_sel(cla)),
         idx_to_edge_action(get_sel(cta)),
+        idx_to_edge_action(get_sel(cba)),
     );
     APP_UI.with(|c| {
         if let Ok(mut g) = c.try_borrow_mut() {
@@ -1998,6 +2015,7 @@ fn refresh_preview_unlocked() {
                 ui.prev_bri_edge = bedge;
                 ui.prev_left_act = la;
                 ui.prev_top_act = ta;
+                ui.prev_bottom_act = ba;
             }
         }
     });
@@ -2046,6 +2064,8 @@ fn save_all_unlocked() {
             ui.chk_left_inv,
             ui.cmb_top_act,
             ui.chk_top_inv,
+            ui.cmb_bottom_act,
+            ui.chk_bottom_inv,
             ui.ed_step_ratio,
             ui.ed_left,
             ui.ed_top,
@@ -2101,6 +2121,8 @@ fn save_all_unlocked() {
         chk_left_inv,
         cmb_top_act,
         chk_top_inv,
+        cmb_bottom_act,
+        chk_bottom_inv,
         ed_step_ratio,
         ed_left,
         ed_top,
@@ -2212,6 +2234,8 @@ fn save_all_unlocked() {
         cfg.extra_edges.left_invert = get_chk(chk_left_inv);
         cfg.extra_edges.top_action = idx_to_edge_action(get_sel(cmb_top_act));
         cfg.extra_edges.top_invert = get_chk(chk_top_inv);
+        cfg.extra_edges.bottom_action = idx_to_edge_action(get_sel(cmb_bottom_act));
+        cfg.extra_edges.bottom_invert = get_chk(chk_bottom_inv);
         cfg.extra_edges.step_ratio = pf(ed_step_ratio, "Step size %")? / 100.0;
 
         cfg.zones.left_edge_ratio = pf(ed_left, "Left edge %")? / 100.0;
@@ -2259,6 +2283,7 @@ fn edge_effective_color(ui: &AppUiState, edge: Edge) -> (COLORREF, &'static str)
     let extra = match edge {
         Edge::Left => ui.prev_left_act,
         Edge::Top => ui.prev_top_act,
+        Edge::Bottom => ui.prev_bottom_act,
         _ => EdgeAction::None,
     };
     if extra != EdgeAction::None {
@@ -2932,7 +2957,11 @@ unsafe extern "system" fn app_wnd_proc(
                 || (code == CBN_SELCHANGE
                     && matches!(
                         id,
-                        ID_CMB_VOL_EDGE | ID_CMB_BRI_EDGE | ID_CMB_LEFT_ACT | ID_CMB_TOP_ACT
+                        ID_CMB_VOL_EDGE
+                            | ID_CMB_BRI_EDGE
+                            | ID_CMB_LEFT_ACT
+                            | ID_CMB_TOP_ACT
+                            | ID_CMB_BOTTOM_ACT
                     ))
             {
                 refresh_preview_unlocked();
@@ -3505,11 +3534,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Green: Corners  ·  Blue: Sound  ·  Orange: Brightness",
+        "Green: Corners  ·  Blue: Sound  ·  Orange: Bright  ·  Pink: Video",
         hid,
-        222,
+        218,
         349,
-        314,
+        320,
         16,
         0,
         font_small,
@@ -3662,7 +3691,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "2.  Slide up/down on the Right edge for Volume, or left/right on the Bottom edge for Brightness.",
+        "2.  Right edge: Sound  ·  Left edge: Brightness  ·  Bottom edge: Video forward / back.",
         hid,
         226,
         450,
@@ -4121,11 +4150,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "EXTRA EDGES  (OPTIONAL)",
+        "OTHER EDGES  (VIDEO SEEK, SCROLL, TABS)",
         hid,
         226,
-        434,
-        280,
+        432,
+        360,
         18,
         0,
         font_bold,
@@ -4135,11 +4164,83 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
+        "Bottom Edge:",
+        hid,
+        226,
+        459,
+        78,
+        18,
+        0,
+        font_small,
+        Some(p1),
+    );
+    let cmb_bottom_act = mk(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        cmb_st,
+        306,
+        455,
+        168,
+        190,
+        ID_CMB_BOTTOM_ACT,
+        font_reg,
+        Some(p1),
+    );
+    add_combo_items(cmb_bottom_act, &EDGE_ACTION_LABELS);
+    let chk_bottom_inv = mk(
+        hwnd,
+        dpi,
+        "BUTTON",
+        "Flip direction",
+        chk_st,
+        488,
+        457,
+        120,
+        22,
+        0,
+        font_reg,
+        Some(p1),
+    );
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
+        "Step size (%):",
+        hid,
+        638,
+        459,
+        86,
+        18,
+        0,
+        font_small,
+        Some(p1),
+    );
+    let ed_step_ratio = mk(
+        hwnd,
+        dpi,
+        "EDIT",
+        "6.0",
+        ed_st,
+        728,
+        456,
+        58,
+        24,
+        0,
+        font_reg,
+        Some(p1),
+    );
+
+    mk(
+        hwnd,
+        dpi,
+        "STATIC",
         "Left Edge:",
         hid,
         226,
-        466,
-        68,
+        493,
+        78,
         18,
         0,
         font_small,
@@ -4151,8 +4252,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        298,
-        462,
+        306,
+        489,
         168,
         190,
         ID_CMB_LEFT_ACT,
@@ -4166,9 +4267,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "BUTTON",
         "Flip direction",
         chk_st,
-        484,
-        464,
-        128,
+        488,
+        491,
+        120,
         22,
         0,
         font_reg,
@@ -4178,28 +4279,14 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Step size (%):",
+        "Slide Right / Left = Fwd / Back.",
         hid,
-        646,
-        466,
-        86,
+        638,
+        493,
+        222,
         18,
         0,
         font_small,
-        Some(p1),
-    );
-    let ed_step_ratio = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "6.0",
-        ed_st,
-        736,
-        463,
-        58,
-        24,
-        0,
-        font_reg,
         Some(p1),
     );
 
@@ -4210,8 +4297,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "Top Edge:",
         hid,
         226,
-        506,
-        68,
+        527,
+        78,
         18,
         0,
         font_small,
@@ -4223,8 +4310,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        298,
-        502,
+        306,
+        523,
         168,
         190,
         ID_CMB_TOP_ACT,
@@ -4238,9 +4325,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "BUTTON",
         "Flip direction",
         chk_st,
-        484,
-        504,
-        128,
+        488,
+        525,
+        120,
         22,
         0,
         font_reg,
@@ -4250,11 +4337,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         hwnd,
         dpi,
         "STATIC",
-        "Used for Scroll, Tabs, and Seek.",
+        "Works in YouTube, VLC, etc.",
         hid,
-        646,
-        506,
-        210,
+        638,
+        527,
+        222,
         18,
         0,
         font_small,
@@ -5350,6 +5437,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             chk_left_inv,
             cmb_top_act,
             chk_top_inv,
+            cmb_bottom_act,
+            chk_bottom_inv,
             ed_step_ratio,
             lst_slots,
             lbl_slot_editing,
@@ -5403,6 +5492,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             prev_bri_edge: init_cfg.brightness.edge,
             prev_left_act: init_cfg.extra_edges.left_action,
             prev_top_act: init_cfg.extra_edges.top_action,
+            prev_bottom_act: init_cfg.extra_edges.bottom_action,
         });
     });
 

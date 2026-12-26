@@ -449,6 +449,11 @@ impl GestureEngine {
                 Axis::Horizontal,
                 !self.cfg.extra_edges.top_invert,
             )),
+            Edge::Bottom => Some((
+                self.cfg.extra_edges.bottom_action,
+                Axis::Horizontal,
+                !self.cfg.extra_edges.bottom_invert,
+            )),
             _ => None,
         };
 

@@ -351,7 +351,12 @@ enum ActionJob {
 fn is_activation_modifier_held(modifier: ActivationModifier) -> bool {
     let vk = match modifier {
         ActivationModifier::None => return true,
-        ActivationModifier::Alt => VK_MENU.0 as i32,
+        ActivationModifier::Alt => {
+            if crate::actions::launch::is_synthetic_alt_release() {
+                return true;
+            }
+            VK_MENU.0 as i32
+        }
         ActivationModifier::Ctrl => VK_CONTROL.0 as i32,
         ActivationModifier::Shift => VK_SHIFT.0 as i32,
     };
@@ -1014,6 +1019,7 @@ fn gesture_worker_loop(
         let extra = match edge {
             crate::config::Edge::Left => cfg.extra_edges.left_action,
             crate::config::Edge::Top => cfg.extra_edges.top_action,
+            crate::config::Edge::Bottom => cfg.extra_edges.bottom_action,
             _ => EdgeAction::None,
         };
         let wants_vol =

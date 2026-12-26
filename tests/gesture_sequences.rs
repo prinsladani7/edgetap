@@ -116,21 +116,47 @@ fn g02_right_edge_down_decreases_and_clamps_volume() {
 }
 
 #[test]
-fn g03_g04_bottom_edge_horizontal_brightness_and_clamp() {
+fn g03_g04_left_edge_vertical_brightness_and_clamp() {
     let mut engine = GestureEngine::new(EdgeTapConfig::default(), false);
     let s = snap(50.0, 40.0);
 
-    engine.on_event(contact(0, 0.30, 0.95, ContactPhase::Down, 1, 0), s);
-    let up = brightnesses(&engine.on_event(contact(0, 0.60, 0.95, ContactPhase::Move, 1, 200), s));
+    // Start in left edge strip (x=0.05, y=0.65 — outside corners); slide UP increases brightness.
+    engine.on_event(contact(0, 0.05, 0.65, ContactPhase::Down, 1, 0), s);
+    let up = brightnesses(&engine.on_event(contact(0, 0.05, 0.35, ContactPhase::Move, 1, 200), s));
     assert!(!up.is_empty() && up[0] > 40.0);
-    engine.on_event(contact(0, 0.60, 0.95, ContactPhase::Up, 1, 250), s);
+    engine.on_event(contact(0, 0.05, 0.35, ContactPhase::Up, 1, 250), s);
 
-    // Left decreases & clamps at 0.
+    // Slide DOWN decreases & clamps at 0.
     let s_low = snap(50.0, 5.0);
-    engine.on_event(contact(0, 0.70, 0.95, ContactPhase::Down, 1, 500), s_low);
+    engine.on_event(contact(0, 0.05, 0.30, ContactPhase::Down, 1, 500), s_low);
     let dn =
-        brightnesses(&engine.on_event(contact(0, 0.20, 0.95, ContactPhase::Move, 1, 700), s_low));
+        brightnesses(&engine.on_event(contact(0, 0.05, 0.78, ContactPhase::Move, 1, 700), s_low));
     assert_eq!(dn.last().copied(), Some(0.0));
+}
+
+#[test]
+fn bottom_edge_default_emits_horizontal_media_seek_steps() {
+    use edgetap::events::EdgeStepKind;
+
+    let mut engine = GestureEngine::new(EdgeTapConfig::default(), false);
+    let s = snap(50.0, 50.0);
+
+    // Bottom edge default is MediaSeek: slide right seeks forward, slide left seeks backward.
+    engine.on_event(contact(0, 0.35, 0.95, ContactPhase::Down, 1, 0), s);
+    let fwd = engine.on_event(contact(0, 0.56, 0.95, ContactPhase::Move, 1, 100), s);
+    let fwd_step = fwd.iter().find_map(|c| match c {
+        GestureCommand::StepEdge { kind, steps, .. } => Some((*kind, *steps)),
+        _ => None,
+    });
+    assert_eq!(fwd_step, Some((EdgeStepKind::MediaSeek, 3)));
+
+    // Move back left of start (x: 0.56 -> 0.20 => raw delta = -0.15 => negative seek steps).
+    let back = engine.on_event(contact(0, 0.20, 0.95, ContactPhase::Move, 1, 250), s);
+    let back_step = back.iter().find_map(|c| match c {
+        GestureCommand::StepEdge { kind, steps, .. } => Some((*kind, *steps)),
+        _ => None,
+    });
+    assert!(matches!(back_step, Some((EdgeStepKind::MediaSeek, n)) if n < 0));
 }
 
 #[test]

@@ -30,9 +30,8 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.14.0`):
-- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`36/36`, including `validates_apps_folder_targets_safely`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_EXIT=0`, `DisplayVersion=0.14.0`, user `config.toml` SHA-256 unchanged): **PASS**
-- Live `shell:AppsFolder` QA (`qa_cfg.toml`, 144 DPI): enumerated `109` clean apps in `487 ms` lazily (`Spotify`, `Google Chrome`, `Brave`, `Microsoft Edge`, `Microsoft Store`, `Visual Studio Code`, plus built-ins); picked `Spotify` (`Open: Spotify`), saved `shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify` to TOML; visual inspection of `p2_corners_spotify.png`: **PASS**
-- Static audit confirming `send_osd` / `emit_osd` removed from `toggle_speaker_mute`, `toggle_mic_mute`, `TabSwitch`, `MediaSeek`, and `ActionResult::Executed` (Volume/Brightness slider bars retained): **PASS**
-- Physical finger double/triple tap launching Spotify via `ShellExecuteW("open", "shell:AppsFolder\\...")` and confirming zero popup OSD live: **NOT VERIFIED** (requires human touchpad input).
+Additional automated checks run (`v0.15.0`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`37/37`, including `g03_g04_left_edge_vertical_brightness_and_clamp` and `bottom_edge_default_emits_horizontal_media_seek_steps`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_EXIT=0`, `DisplayVersion=0.15.0`) + user `config.toml` updated (backup `.v0140.bak` kept, all 8 custom corner shortcuts preserved) + `--diagnostics` confirmed zero validation issues and `bottom_edge=MediaSeek`: **PASS**
+- 144-DPI visual inspection of `p0_home.png`, `p1_sliders.png`, `p3_zones.png` confirmed `Bright` left, `Vol` right, `Seek` bottom (pink), 3-row **Other Edges** card with zero clipping/overlap: **PASS**
+- Physical finger hold-`Alt` + Left-edge Brightness slide and Bottom-edge Video Seek inside YouTube/VLC (verifying atomic `Alt` lift avoids browser Back/Forward): **NOT VERIFIED** (requires human touchpad input).

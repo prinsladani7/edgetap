@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,12 +11,12 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_D, VK_E, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
-    VK_MEDIA_STOP, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RIGHT, VK_S, VK_T, VK_TAB, VK_V,
-    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, VK_W,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VK_D, VK_E, VK_ESCAPE, VK_LCONTROL,
+    VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE,
+    VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RIGHT,
+    VK_RMENU, VK_S, VK_T, VK_TAB, VK_V, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, VK_W,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -393,32 +394,87 @@ pub fn send_scroll_notches(vertical: bool, notches: i32) -> bool {
     unsafe { SendInput(&[inp], std::mem::size_of::<INPUT>() as i32) == 1 }
 }
 
+static SYNTHETIC_ALT_RELEASE: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` while `send_media_seek` or `send_tab_switch` atomically lifts a held `Alt`
+/// key so the activation-modifier gate does not reset an active edge-slide mid-scrub.
+pub fn is_synthetic_alt_release() -> bool {
+    SYNTHETIC_ALT_RELEASE.load(Ordering::Acquire)
+}
+
+/// Dispatch key chords without letting a held `Alt` activation modifier turn `Left`/`Right`
+/// into browser Back/Forward history navigation (or `Ctrl+Tab` into `Ctrl+Alt+Tab`).
+fn send_key_chords_without_alt(modifiers: &[VIRTUAL_KEY], key: VIRTUAL_KEY, count: u32) -> bool {
+    let lalt = (unsafe { GetAsyncKeyState(VK_LMENU.0 as i32) } as u16) & 0x8000 != 0;
+    let ralt = (unsafe { GetAsyncKeyState(VK_RMENU.0 as i32) } as u16) & 0x8000 != 0;
+    let need_unalt = lalt || ralt;
+
+    let mut inputs = Vec::with_capacity((modifiers.len() * 2 + 2) * count as usize + 8);
+    if need_unalt {
+        // Unassigned key mask (0xE8) prevents bare-Alt menu-bar activation when Alt lifts.
+        let mask = VIRTUAL_KEY(0xE8);
+        inputs.push(key_input(mask, false));
+        inputs.push(key_input(mask, true));
+        if lalt {
+            inputs.push(key_input(VK_LMENU, true));
+        }
+        if ralt {
+            inputs.push(key_input(VK_RMENU, true));
+        }
+    }
+    for _ in 0..count {
+        for &m in modifiers {
+            inputs.push(key_input(m, false));
+        }
+        inputs.push(key_input(key, false));
+        inputs.push(key_input(key, true));
+        for &m in modifiers.iter().rev() {
+            inputs.push(key_input(m, true));
+        }
+    }
+    if need_unalt {
+        if lalt {
+            inputs.push(key_input(VK_LMENU, false));
+        }
+        if ralt {
+            inputs.push(key_input(VK_RMENU, false));
+        }
+    }
+
+    if need_unalt {
+        SYNTHETIC_ALT_RELEASE.store(true, Ordering::Release);
+    }
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if need_unalt {
+        SYNTHETIC_ALT_RELEASE.store(false, Ordering::Release);
+    }
+    sent as usize == inputs.len()
+}
+
 /// Switch browser/editor tab cleanly (`Ctrl+Tab` or `Ctrl+Shift+Tab`).
 pub fn send_tab_switch(steps: i32) -> bool {
     let count = steps.unsigned_abs().min(6);
-    let mut ok = true;
-    for _ in 0..count {
-        ok &= if steps > 0 {
-            send_key_chord(&[VK_LCONTROL], VK_TAB)
-        } else {
-            send_key_chord(&[VK_LCONTROL, VK_LSHIFT], VK_TAB)
-        };
+    if count == 0 {
+        return true;
     }
-    ok
+    if steps > 0 {
+        send_key_chords_without_alt(&[VK_LCONTROL], VK_TAB, count)
+    } else {
+        send_key_chords_without_alt(&[VK_LCONTROL, VK_LSHIFT], VK_TAB, count)
+    }
 }
 
-/// Scrub video/media timeline cleanly using Left/Right arrow taps.
+/// Scrub video/media timeline cleanly using Left/Right arrow taps (safe even while holding Alt).
 pub fn send_media_seek(steps: i32) -> bool {
     let count = steps.unsigned_abs().min(6);
-    let mut ok = true;
-    for _ in 0..count {
-        ok &= if steps > 0 {
-            send_key_chord(&[], VK_RIGHT)
-        } else {
-            send_key_chord(&[], VK_LEFT)
-        };
+    if count == 0 {
+        return true;
     }
-    ok
+    if steps > 0 {
+        send_key_chords_without_alt(&[], VK_RIGHT, count)
+    } else {
+        send_key_chords_without_alt(&[], VK_LEFT, count)
+    }
 }
 
 fn send_key_chord(modifiers: &[VIRTUAL_KEY], key: VIRTUAL_KEY) -> bool {
@@ -439,6 +495,7 @@ fn is_extended_key(vk: VIRTUAL_KEY) -> bool {
     matches!(
         vk,
         VK_LWIN
+            | VK_RMENU
             | VK_LEFT
             | VK_RIGHT
             | VK_VOLUME_MUTE
