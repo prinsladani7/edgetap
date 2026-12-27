@@ -27,7 +27,7 @@ Right-click the **EdgeTap** tray icon to:
 - View the **exact active input mode** and backend availability (`Touchpad mode available (RawInput PTP)` vs `Touchpad scoped mode (WM_POINTER)` vs `Screen-edge fallback active (display edges)` vs `Disabled`)
 - Toggle **Enabled**, **Pause Gestures**, **Speaker Mute**, or **Microphone Mute** (with instant OSD cue)
 - Switch **Input Mode**
-- Open the **true-black & electric-blue 7-page native Win32 EdgeTap App Window** (`940×660` minimum, responsive layout, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Per-Monitor DPI V2, offscreen double-buffering, analytic SDF anti-aliasing, 60 fps sliding navigation pill & controls with `0%` idle CPU, left-sidebar `Reset` with Bootstrap-style dark modal, integer `%` readouts everywhere, and instant auto-save):
+- Open the **true-black & light-blue 7-page native Win32 EdgeTap App Window** (`940×660` minimum, responsive layout, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Per-Monitor DPI V2, offscreen double-buffering, analytic SDF anti-aliasing, 60 fps sliding navigation pill & controls with `0%` idle CPU, left-sidebar `Reset` with Bootstrap-style dark modal, integer `%` readouts everywhere, and instant auto-save):
   - **General:** live `EdgeTap active` & `Pause` toggles, **Trigger key** segmented pill (`Alt` / `Ctrl` / `Shift` / `Off`), **Windows slider bar** toggle, **Start with Windows**, **Turn on at launch**, **Step aside for games** (fullscreen auto-pause), and **Show tray tips**.
   - **Sliders:** Volume (Right edge) & Brightness (Left edge) cards with edge/direction segmented pills, Flip toggles, Speed/Min/Max %, plus **Other edges** (**Bottom edge: Video Seek** for YouTube/VLC by default, plus optional Left/Top edges).
   - **Corners:** aligned dark list of all 8 corner tap shortcuts with friendly labels (`Open: Spotify`, `Open: Brave`, etc.). **`Pick an app:`** enumerates **all** Start Menu & Microsoft Store/MSIX apps via `shell:AppsFolder` lazily, plus **`Other app...`**. Bare domains like `youtube.com` automatically become `https://youtube.com`.
@@ -55,7 +55,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
 5. To uninstall (from **About > Uninstall...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.22.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.23.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 

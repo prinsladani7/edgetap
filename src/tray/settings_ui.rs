@@ -1,8 +1,8 @@
-//! True-black + electric-blue native Win32/GDI interface for EdgeTap (`940 x 660`, PerMonitorV2).
+//! True-black + light-blue native Win32/GDI interface for EdgeTap (`940 x 660`, PerMonitorV2).
 //!
 //! Styled after modern Windows 11 dark settings apps:
 //! - 7-section sidebar (`General`, `Sliders`, `Corners`, `Zones`, `Advanced`, `Privacy`, `About`)
-//! - Smooth 60 fps sliding blue-outlined active nav pill & animated toggle switches (0% idle CPU)
+//! - Smooth 60 fps sliding light-blue active nav pill & animated toggle switches (0% idle CPU)
 //! - Bootstrap-style dark confirmation modal for resetting settings with scrim backdrop
 //! - Zero-flicker offscreen double-buffering (`WS_CLIPCHILDREN` + `BitBlt` + `WM_SETREDRAW`)
 //! - Instant auto-save on toggles, segmented controls, dropdowns, and corner selections
@@ -68,7 +68,7 @@ use crate::config::{
 use crate::events::{Corner, TapCount};
 use crate::updater::{GITHUB_RELEASES_PAGE, UpdateStatus, launch_verified_update};
 
-// True Black + Electric Blue Dark Palette (COLORREF = 0x00BBGGRR)
+// True Black + Light Blue Dark Palette (COLORREF = 0x00BBGGRR)
 const COL_BG_MAIN: COLORREF = COLORREF(0x000D_0A0A); // #0A0A0D deep OLED black
 const COL_BG_SIDEBAR: COLORREF = COLORREF(0x0007_0505); // #050507 pure black sidebar
 const COL_DIVIDER: COLORREF = COLORREF(0x0024_1C18); // #181C24 crisp hairline divider
@@ -76,20 +76,21 @@ const COL_CARD_BG: COLORREF = COLORREF(0x0019_1311); // #111319 dark elevated ca
 const COL_CARD_HOVER: COLORREF = COLORREF(0x0024_1B18); // #181B24 subtle hover card
 const COL_CARD_BORDER: COLORREF = COLORREF(0x0033_2621); // #212633 crisp border
 const COL_INPUT_BG: COLORREF = COLORREF(0x0023_1A16); // #161A23 dark input surface
-const COL_ACCENT: COLORREF = COLORREF(0x00F6_7C2F); // #2F7CF6 electric modern blue
-const COL_ACCENT_HOVER: COLORREF = COLORREF(0x00FA_9655); // #5596FA bright blue hover
-const COL_ACCENT_PRESSED: COLORREF = COLORREF(0x00D4_5F1E); // #1E5FD4 deep blue press
-const COL_ACCENT_BG: COLORREF = COLORREF(0x0030_190B); // #0B1930 subtle blue active pill fill
-const COL_ON_ACCENT: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF crisp white on blue
+const COL_ACCENT: COLORREF = COLORREF(0x00FF_B856); // #56B8FF crisp light blue
+const COL_ACCENT_HOVER: COLORREF = COLORREF(0x00FF_CE82); // #82CEFF bright ice-blue hover
+const COL_ACCENT_PRESSED: COLORREF = COLORREF(0x00F0_9933); // #3399F0 deeper sky-blue press
+const COL_ACCENT_BG: COLORREF = COLORREF(0x0033_210C); // #0C2133 subtle light-blue active pill fill
+const COL_ON_ACCENT: COLORREF = COLORREF(0x0020_1306); // #061320 high-contrast dark ink on light blue
+const COL_KNOB_ON: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF crisp white knob on light blue
 const COL_TOGGLE_OFF: COLORREF = COLORREF(0x0036_2B26); // #262B36 muted OFF track
 const COL_TOGGLE_OFF_BDR: COLORREF = COLORREF(0x004A_3B34); // #343B4A OFF track border
 const COL_KNOB_LIGHT: COLORREF = COLORREF(0x00F0_E8E2); // #E2E8F0 crisp light knob
 const COL_KNOB_DARK: COLORREF = COLORREF(0x0018_100B); // #0B1018 subtle rim dark
 const COL_SEG_BG: COLORREF = COLORREF(0x0012_0D0B); // #0B0D12 segmented tray
-const COL_BTN_BG: COLORREF = COLORREF(0x0035_2217); // #172235 slate-blue pill button
-const COL_BTN_HOVER: COLORREF = COLORREF(0x004D_301F); // #1F304D blue-tinted hover button
-const COL_BTN_PRESSED: COLORREF = COLORREF(0x0029_1A11); // #111A29 pressed button
-const COL_BTN_BORDER: COLORREF = COLORREF(0x005C_3A27); // #273A5C subtle blue border
+const COL_BTN_BG: COLORREF = COLORREF(0x0038_2613); // #132638 cool dark sky-slate pill button
+const COL_BTN_HOVER: COLORREF = COLORREF(0x004F_361B); // #1B364F light-blue-tinted hover button
+const COL_BTN_PRESSED: COLORREF = COLORREF(0x0029_1B0D); // #0D1B29 pressed button
+const COL_BTN_BORDER: COLORREF = COLORREF(0x006E_4D27); // #274D6E subtle light-blue border
 const COL_DANGER_BG: COLORREF = COLORREF(0x0018_132A); // #2A1318 soft crimson card/pill
 const COL_DANGER_HOVER: COLORREF = COLORREF(0x0021_1A3A); // #3A1A21
 const COL_DANGER_BORDER: COLORREF = COLORREF(0x0030_256B); // #6B2530
@@ -139,7 +140,7 @@ const LBS_OWNERDRAWFIXED: u32 = 0x0010;
 const LBS_HASSTRINGS: u32 = 0x0040;
 const ODS_SELECTED: u32 = 0x0001;
 const ES_AUTOVSCROLL: u32 = 0x0040;
-const COL_LIST_SEL_BG: COLORREF = COLORREF(0x003B_200E); // #0E203B deep blue row selection
+const COL_LIST_SEL_BG: COLORREF = COLORREF(0x003A_250D); // #0D253A light-blue row selection
 const SS_NOPREFIX: u32 = 0x0080;
 const CBN_SELCHANGE: usize = 1;
 const LBN_SELCHANGE: usize = 1;
@@ -2374,7 +2375,7 @@ fn draw_toggle(hdc: HDC, d: u32, rx: i32, cy: i32, anim_t: f32, hov_t: f32) -> R
     let x_off = rc.left as f32 + track_r;
     let x_on = rc.right as f32 - track_r;
     let kcx = x_off + (x_on - x_off) * t;
-    let knob = blend_cr(COL_KNOB_LIGHT, COL_ON_ACCENT, t);
+    let knob = blend_cr(COL_KNOB_LIGHT, COL_KNOB_ON, t);
     fill_circle_aa(kcx, fcy, knob_r, knob);
     rc
 }
@@ -2718,7 +2719,7 @@ fn draw_slider(
             halo_col,
         );
     }
-    fill_circle_aa(ftx, ftcy, kn_r, COL_ON_ACCENT);
+    fill_circle_aa(ftx, ftcy, kn_r, COL_KNOB_ON);
     stroke_circle_aa(
         ftx,
         ftcy,
@@ -4909,8 +4910,8 @@ const TIMER_MODAL_ANIM: usize = 7002;
 const VK_ESCAPE_CODE: usize = 0x1B;
 const VK_RETURN_CODE: usize = 0x0D;
 const COL_MODAL_FOOTER: COLORREF = COLORREF(0x0013_0E0C); // #0C0E13 Bootstrap dark footer tint
-const COL_MODAL_BADGE_BG: COLORREF = COLORREF(0x003B_200E); // #0E203B soft electric-blue circle
-const COL_MODAL_BADGE_BDR: COLORREF = COLORREF(0x007A_431F); // #1F437A badge border
+const COL_MODAL_BADGE_BG: COLORREF = COLORREF(0x003A_250D); // #0D253A soft light-blue circle
+const COL_MODAL_BADGE_BDR: COLORREF = COLORREF(0x007D_5522); // #22557D light-blue badge border
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModalHit {
