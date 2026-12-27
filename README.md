@@ -49,13 +49,13 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 
 ## Quick Start (Single-File `EdgeTap-Setup.exe` — Recommended)
 
-1. Download and double-click **`EdgeTap-Setup.exe`** (`~1.8 MB` standalone single-file installer — **no ZIP extraction, no PowerShell, no Administrator/UAC required**, embedded `asInvoker` + `PerMonitorV2` + Common Controls v6 manifest, icon, and `VERSIONINFO`).
+1. Download and double-click **`EdgeTap-Setup.exe`** (`~2.16 MB` standalone single-file installer — **no ZIP extraction, no PowerShell, no Administrator/UAC required**, embedded `asInvoker` + `PerMonitorV2` + Common Controls v6 manifest, icon, and `VERSIONINFO`).
 2. Choose **Standard installation** (Start Menu, Installed Apps, optional Desktop shortcut & Start with Windows) or **Portable installation** (self-contained folder, zero registry changes).
 3. Setup validates the CRC-32 payload, install path safety, and free disk space (`>= 10 MB`), runs installation on a **non-blocking background thread** (no black console flashes), reports any warnings clearly, and writes `%LOCALAPPDATA%\EdgeTap\logs\setup.log`.
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
-5. To uninstall (from **Advanced > Uninstall...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
+5. To uninstall (from **About > Uninstall...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.17.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.18.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 

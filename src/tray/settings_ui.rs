@@ -32,7 +32,9 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
     SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
@@ -47,9 +49,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow,
     SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MEASUREITEM, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR,
-    WM_SETFONT, WM_SETICON, WM_SETREDRAW, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
+    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_PAINT,
+    WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SETREDRAW, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER,
+    WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
 };
 use windows::core::{Interface, PCSTR, PCWSTR, PWSTR};
 
@@ -113,6 +115,7 @@ const NAV_LABELS: [&str; PAGE_COUNT] = [
 ];
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_SELECT_PAGE: u32 = 0x8000 + 50;
 const WM_UPDATE_REFRESH: u32 = 0x8000 + 60;
 const TIMER_ANIM: usize = 7001;
@@ -145,19 +148,6 @@ const WS_EX_NOPARENTNOTIFY: u32 = 0x0000_0004;
 const ID_CMB_BOTTOM_ACT: usize = 3020;
 const ID_CMB_LEFT_ACT: usize = 3021;
 const ID_CMB_TOP_ACT: usize = 3022;
-const ID_ED_VOL_SENS: usize = 3023;
-const ID_ED_VOL_MIN: usize = 3024;
-const ID_ED_VOL_MAX: usize = 3025;
-const ID_ED_BRI_SENS: usize = 3026;
-const ID_ED_BRI_MIN: usize = 3027;
-const ID_ED_BRI_MAX: usize = 3028;
-const ID_ED_STEP_RATIO: usize = 3029;
-const ID_ED_LEFT: usize = 3030;
-const ID_ED_TOP: usize = 3031;
-const ID_ED_RIGHT: usize = 3032;
-const ID_ED_BOTTOM: usize = 3033;
-const ID_ED_CORNER_W: usize = 3034;
-const ID_ED_CORNER_H: usize = 3035;
 const ID_LST_SLOTS: usize = 3040;
 const ID_CMB_ACT_TYPE: usize = 3041;
 const ID_CMB_HOTKEY: usize = 3044;
@@ -226,8 +216,33 @@ const SLOT_META: [(Corner, TapCount, &str); 8] = [
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum SliderId {
+    VolSpeed,
+    VolMin,
+    VolMax,
+    BriSpeed,
+    BriMin,
+    BriMax,
+    StepRatio,
+    ZoneLeft,
+    ZoneTop,
+    ZoneRight,
+    ZoneBottom,
+    ZoneCornerW,
+    ZoneCornerH,
+    VolHz,
+    BriHz,
+    Deadzone,
+    TapDuration,
+    TapInterval,
+    TapDrift,
+    Debounce,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum HitId {
     Nav(usize),
+    Slider(SliderId),
     ToggleEnabled,
     TogglePaused,
     SegTrigger(usize),
@@ -826,6 +841,7 @@ struct AppUiState {
     active_page: usize,
     nav_anim_y: f32,
     hover_hit: Option<HitId>,
+    dragging_slider: Option<(SliderId, RECT)>,
     tracking_mouse: bool,
     status_text: String,
     status_tone: u8, // 0=muted, 1=ok, 2=err
@@ -837,6 +853,7 @@ struct AppUiState {
     installed_apps: Vec<(String, String)>,
     app_combo_entries: Vec<(String, String)>,
     hit_zones: Vec<HitZone>,
+    slider_tracks: Vec<(SliderId, RECT)>,
     page_ctrls: [Vec<HWND>; PAGE_COUNT],
     layout: Vec<LayoutEntry>,
 
@@ -852,17 +869,10 @@ struct AppUiState {
     font_sub: HFONT,
     font_small: HFONT,
 
-    // Native child controls (used only where IME / dropdown / scrolling shine)
-    ed_vol_sens: HWND,
-    ed_vol_min: HWND,
-    ed_vol_max: HWND,
-    ed_bri_sens: HWND,
-    ed_bri_min: HWND,
-    ed_bri_max: HWND,
+    // Native child controls (used only for dropdowns, listbox, and text inputs)
     cmb_bottom_act: HWND,
     cmb_left_act: HWND,
     cmb_top_act: HWND,
-    ed_step_ratio: HWND,
 
     lst_slots: HWND,
     cmb_act_type: HWND,
@@ -870,23 +880,9 @@ struct AppUiState {
     cmb_app_list: HWND,
     ed_url: HWND,
 
-    ed_left: HWND,
-    ed_top: HWND,
-    ed_right: HWND,
-    ed_bottom: HWND,
-    ed_corner_w: HWND,
-    ed_corner_h: HWND,
-
     cmb_mode: HWND,
     cmb_pause_hk: HWND,
     cmb_bri_backend: HWND,
-    ed_vol_hz: HWND,
-    ed_bri_hz: HWND,
-    ed_deadzone: HWND,
-    ed_tap_dur: HWND,
-    ed_tap_int: HWND,
-    ed_tap_drift: HWND,
-    ed_debounce: HWND,
     ed_excluded: HWND,
     ed_schemes: HWND,
 }
@@ -1457,99 +1453,28 @@ fn populate_controls_unlocked() {
         let g = c.try_borrow().ok()?;
         let ui = g.as_ref()?;
         Some((
+            ui.hwnd,
             ui.cfg.clone(),
             ui.selected_slot,
-            ui.ed_vol_sens,
-            ui.ed_vol_min,
-            ui.ed_vol_max,
-            ui.ed_bri_sens,
-            ui.ed_bri_min,
-            ui.ed_bri_max,
             ui.cmb_bottom_act,
             ui.cmb_left_act,
             ui.cmb_top_act,
-            ui.ed_step_ratio,
-            ui.ed_left,
-            ui.ed_top,
-            ui.ed_right,
-            ui.ed_bottom,
-            ui.ed_corner_w,
-            ui.ed_corner_h,
             ui.cmb_mode,
             ui.cmb_pause_hk,
             ui.cmb_bri_backend,
-            ui.ed_vol_hz,
-            ui.ed_bri_hz,
-            ui.ed_deadzone,
-            ui.ed_tap_dur,
-            ui.ed_tap_int,
-            ui.ed_tap_drift,
-            ui.ed_debounce,
             ui.ed_excluded,
             ui.ed_schemes,
         ))
     });
-    let Some((
-        cfg,
-        slot,
-        ed_vs,
-        ed_vn,
-        ed_vx,
-        ed_bs,
-        ed_bn,
-        ed_bx,
-        cmb_ba,
-        cmb_la,
-        cmb_ta,
-        ed_sr,
-        ed_l,
-        ed_t,
-        ed_r,
-        ed_b,
-        ed_cw,
-        ed_ch,
-        cmb_mode,
-        cmb_pk,
-        cmb_bb,
-        ed_vhz,
-        ed_bhz,
-        ed_dz,
-        ed_td,
-        ed_ti,
-        ed_dr,
-        ed_db,
-        ed_ex,
-        ed_sc,
-    )) = snap
+    let Some((hwnd, cfg, slot, cmb_ba, cmb_la, cmb_ta, cmb_mode, cmb_pk, cmb_bb, ed_ex, ed_sc)) =
+        snap
     else {
         return;
     };
 
-    set_txt(ed_vs, &format!("{:.0}", cfg.volume.percent_per_pad_ratio));
-    set_txt(ed_vn, &cfg.volume.minimum_percent.to_string());
-    set_txt(ed_vx, &cfg.volume.maximum_percent.to_string());
-    set_txt(
-        ed_bs,
-        &format!("{:.0}", cfg.brightness.percent_per_pad_ratio),
-    );
-    set_txt(ed_bn, &cfg.brightness.minimum_percent.to_string());
-    set_txt(ed_bx, &cfg.brightness.maximum_percent.to_string());
     set_sel(cmb_ba, edge_action_to_idx(cfg.extra_edges.bottom_action));
     set_sel(cmb_la, edge_action_to_idx(cfg.extra_edges.left_action));
     set_sel(cmb_ta, edge_action_to_idx(cfg.extra_edges.top_action));
-    set_txt(ed_sr, &format!("{:.1}", cfg.extra_edges.step_ratio * 100.0));
-    set_txt(ed_l, &format!("{:.0}", cfg.zones.left_edge_ratio * 100.0));
-    set_txt(ed_t, &format!("{:.0}", cfg.zones.top_edge_ratio * 100.0));
-    set_txt(ed_r, &format!("{:.0}", cfg.zones.right_edge_ratio * 100.0));
-    set_txt(ed_b, &format!("{:.0}", cfg.zones.bottom_edge_ratio * 100.0));
-    set_txt(
-        ed_cw,
-        &format!("{:.0}", cfg.zones.corner_width_ratio * 100.0),
-    );
-    set_txt(
-        ed_ch,
-        &format!("{:.0}", cfg.zones.corner_height_ratio * 100.0),
-    );
     set_sel(
         cmb_mode,
         match cfg.app.input_mode {
@@ -1572,23 +1497,11 @@ fn populate_controls_unlocked() {
         cmb_bb,
         usize::from(cfg.brightness.backend == BrightnessBackendKind::Disabled),
     );
-    set_txt(ed_vhz, &cfg.volume.update_hz.to_string());
-    set_txt(ed_bhz, &cfg.brightness.update_hz.to_string());
-    set_txt(
-        ed_dz,
-        &format!("{:.1}", cfg.recognition.drag_deadzone_ratio * 100.0),
-    );
-    set_txt(ed_td, &cfg.recognition.tap_max_duration_ms.to_string());
-    set_txt(ed_ti, &cfg.recognition.tap_interval_ms.to_string());
-    set_txt(
-        ed_dr,
-        &format!("{:.1}", cfg.recognition.tap_max_drift_ratio * 100.0),
-    );
-    set_txt(ed_db, &cfg.recognition.action_debounce_ms.to_string());
     set_txt(ed_ex, &cfg.app.excluded_apps.join("\r\n"));
     set_txt(ed_sc, &cfg.recognition.allowed_url_schemes.join(", "));
     refresh_slots_listbox_unlocked();
     load_slot_unlocked(slot);
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
 fn save_all_unlocked() {
@@ -1603,114 +1516,26 @@ fn save_all_unlocked() {
             Arc::clone(&ui.controller),
             ui.callbacks.clone(),
             ui.cfg.clone(),
-            ui.ed_vol_sens,
-            ui.ed_vol_min,
-            ui.ed_vol_max,
-            ui.ed_bri_sens,
-            ui.ed_bri_min,
-            ui.ed_bri_max,
             ui.cmb_bottom_act,
             ui.cmb_left_act,
             ui.cmb_top_act,
-            ui.ed_step_ratio,
-            ui.ed_left,
-            ui.ed_top,
-            ui.ed_right,
-            ui.ed_bottom,
-            ui.ed_corner_w,
-            ui.ed_corner_h,
             ui.cmb_mode,
             ui.cmb_pause_hk,
             ui.cmb_bri_backend,
-            ui.ed_vol_hz,
-            ui.ed_bri_hz,
-            ui.ed_deadzone,
-            ui.ed_tap_dur,
-            ui.ed_tap_int,
-            ui.ed_tap_drift,
-            ui.ed_debounce,
             ui.ed_excluded,
             ui.ed_schemes,
         ))
     });
-    let Some((
-        ctrl,
-        cbs,
-        mut cfg,
-        ed_vs,
-        ed_vn,
-        ed_vx,
-        ed_bs,
-        ed_bn,
-        ed_bx,
-        cmb_ba,
-        cmb_la,
-        cmb_ta,
-        ed_sr,
-        ed_l,
-        ed_t,
-        ed_r,
-        ed_b,
-        ed_cw,
-        ed_ch,
-        cmb_mode,
-        cmb_pk,
-        cmb_bb,
-        ed_vhz,
-        ed_bhz,
-        ed_dz,
-        ed_td,
-        ed_ti,
-        ed_dr,
-        ed_db,
-        ed_ex,
-        ed_sc,
-    )) = snap
+    let Some((ctrl, cbs, mut cfg, cmb_ba, cmb_la, cmb_ta, cmb_mode, cmb_pk, cmb_bb, ed_ex, ed_sc)) =
+        snap
     else {
         return;
     };
-    let pf = |h: HWND, name: &str| {
-        get_txt(h)
-            .trim()
-            .parse::<f32>()
-            .map_err(|_| format!("Enter a valid number for {name}."))
-    };
-    let pu8 = |h: HWND, name: &str| {
-        get_txt(h)
-            .trim()
-            .parse::<u8>()
-            .map_err(|_| format!("Enter 0–100 for {name}."))
-    };
-    let pu32 = |h: HWND, name: &str| {
-        get_txt(h)
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| format!("Enter a whole number for {name}."))
-    };
-    let pu64 = |h: HWND, name: &str| {
-        get_txt(h)
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| format!("Enter a whole number for {name}."))
-    };
 
     let res = (|| -> Result<(), String> {
-        cfg.volume.percent_per_pad_ratio = pf(ed_vs, "Volume speed")?;
-        cfg.volume.minimum_percent = pu8(ed_vn, "Volume Min")?;
-        cfg.volume.maximum_percent = pu8(ed_vx, "Volume Max")?;
-        cfg.brightness.percent_per_pad_ratio = pf(ed_bs, "Brightness speed")?;
-        cfg.brightness.minimum_percent = pu8(ed_bn, "Brightness Min")?;
-        cfg.brightness.maximum_percent = pu8(ed_bx, "Brightness Max")?;
         cfg.extra_edges.bottom_action = idx_to_edge_action(get_sel(cmb_ba));
         cfg.extra_edges.left_action = idx_to_edge_action(get_sel(cmb_la));
         cfg.extra_edges.top_action = idx_to_edge_action(get_sel(cmb_ta));
-        cfg.extra_edges.step_ratio = pf(ed_sr, "Step size %")? / 100.0;
-        cfg.zones.left_edge_ratio = pf(ed_l, "Left %")? / 100.0;
-        cfg.zones.top_edge_ratio = pf(ed_t, "Top %")? / 100.0;
-        cfg.zones.right_edge_ratio = pf(ed_r, "Right %")? / 100.0;
-        cfg.zones.bottom_edge_ratio = pf(ed_b, "Bottom %")? / 100.0;
-        cfg.zones.corner_width_ratio = pf(ed_cw, "Corner W %")? / 100.0;
-        cfg.zones.corner_height_ratio = pf(ed_ch, "Corner H %")? / 100.0;
         cfg.app.input_mode = match get_sel(cmb_mode) {
             1 => InputMode::PtpRawInput,
             2 => InputMode::PtpWmPointer,
@@ -1728,13 +1553,6 @@ fn save_all_unlocked() {
         } else {
             BrightnessBackendKind::WmiInternalFirst
         };
-        cfg.volume.update_hz = pu32(ed_vhz, "Vol Hz")?;
-        cfg.brightness.update_hz = pu32(ed_bhz, "Bri Hz")?;
-        cfg.recognition.drag_deadzone_ratio = pf(ed_dz, "Deadzone %")? / 100.0;
-        cfg.recognition.tap_max_duration_ms = pu64(ed_td, "Tap ms")?;
-        cfg.recognition.tap_interval_ms = pu64(ed_ti, "Gap ms")?;
-        cfg.recognition.tap_max_drift_ratio = pf(ed_dr, "Drift %")? / 100.0;
-        cfg.recognition.action_debounce_ms = pu64(ed_db, "Debounce ms")?;
         cfg.app.excluded_apps = get_txt(ed_ex)
             .split([',', ';', '\n', '\r'])
             .map(|s| s.trim().to_string())
@@ -2194,6 +2012,246 @@ fn draw_segmented(
     }
 }
 
+fn slider_spec(id: SliderId) -> (f32, f32, f32) {
+    match id {
+        SliderId::VolSpeed | SliderId::BriSpeed => (10.0, 400.0, 2.0),
+        SliderId::VolMin | SliderId::VolMax | SliderId::BriMin | SliderId::BriMax => {
+            (0.0, 100.0, 1.0)
+        }
+        SliderId::StepRatio => (2.0, 25.0, 0.5),
+        SliderId::ZoneLeft | SliderId::ZoneTop | SliderId::ZoneRight | SliderId::ZoneBottom => {
+            (3.0, 35.0, 1.0)
+        }
+        SliderId::ZoneCornerW | SliderId::ZoneCornerH => (6.0, 35.0, 1.0),
+        SliderId::VolHz | SliderId::BriHz => (1.0, 30.0, 1.0),
+        SliderId::Deadzone => (0.5, 20.0, 0.5),
+        SliderId::TapDuration => (50.0, 1000.0, 10.0),
+        SliderId::TapInterval => (100.0, 1200.0, 10.0),
+        SliderId::TapDrift => (0.2, 15.0, 0.2),
+        SliderId::Debounce => (0.0, 5000.0, 25.0),
+    }
+}
+
+fn slider_value(cfg: &EdgeTapConfig, id: SliderId) -> f32 {
+    match id {
+        SliderId::VolSpeed => cfg.volume.percent_per_pad_ratio,
+        SliderId::VolMin => cfg.volume.minimum_percent as f32,
+        SliderId::VolMax => cfg.volume.maximum_percent as f32,
+        SliderId::BriSpeed => cfg.brightness.percent_per_pad_ratio,
+        SliderId::BriMin => cfg.brightness.minimum_percent as f32,
+        SliderId::BriMax => cfg.brightness.maximum_percent as f32,
+        SliderId::StepRatio => cfg.extra_edges.step_ratio * 100.0,
+        SliderId::ZoneLeft => cfg.zones.left_edge_ratio * 100.0,
+        SliderId::ZoneTop => cfg.zones.top_edge_ratio * 100.0,
+        SliderId::ZoneRight => cfg.zones.right_edge_ratio * 100.0,
+        SliderId::ZoneBottom => cfg.zones.bottom_edge_ratio * 100.0,
+        SliderId::ZoneCornerW => cfg.zones.corner_width_ratio * 100.0,
+        SliderId::ZoneCornerH => cfg.zones.corner_height_ratio * 100.0,
+        SliderId::VolHz => cfg.volume.update_hz as f32,
+        SliderId::BriHz => cfg.brightness.update_hz as f32,
+        SliderId::Deadzone => cfg.recognition.drag_deadzone_ratio * 100.0,
+        SliderId::TapDuration => cfg.recognition.tap_max_duration_ms as f32,
+        SliderId::TapInterval => cfg.recognition.tap_interval_ms as f32,
+        SliderId::TapDrift => cfg.recognition.tap_max_drift_ratio * 100.0,
+        SliderId::Debounce => cfg.recognition.action_debounce_ms as f32,
+    }
+}
+
+fn apply_slider_ratio(cfg: &mut EdgeTapConfig, id: SliderId, ratio: f32) {
+    let (lo, hi, step) = slider_spec(id);
+    let r = ratio.clamp(0.0, 1.0);
+    let raw = lo + r * (hi - lo);
+    let snapped = (lo + ((raw - lo) / step).round() * step).clamp(lo, hi);
+    match id {
+        SliderId::VolSpeed => cfg.volume.percent_per_pad_ratio = snapped,
+        SliderId::VolMin => {
+            cfg.volume.minimum_percent =
+                (snapped.round() as u8).min(cfg.volume.maximum_percent.saturating_sub(1));
+        }
+        SliderId::VolMax => {
+            cfg.volume.maximum_percent = (snapped.round() as u8)
+                .max(cfg.volume.minimum_percent.saturating_add(1))
+                .min(100);
+        }
+        SliderId::BriSpeed => cfg.brightness.percent_per_pad_ratio = snapped,
+        SliderId::BriMin => {
+            cfg.brightness.minimum_percent =
+                (snapped.round() as u8).min(cfg.brightness.maximum_percent.saturating_sub(1));
+        }
+        SliderId::BriMax => {
+            cfg.brightness.maximum_percent = (snapped.round() as u8)
+                .max(cfg.brightness.minimum_percent.saturating_add(1))
+                .min(100);
+        }
+        SliderId::StepRatio => cfg.extra_edges.step_ratio = (snapped * 2.0).round() / 200.0,
+        SliderId::ZoneLeft => cfg.zones.left_edge_ratio = snapped.round() / 100.0,
+        SliderId::ZoneTop => cfg.zones.top_edge_ratio = snapped.round() / 100.0,
+        SliderId::ZoneRight => cfg.zones.right_edge_ratio = snapped.round() / 100.0,
+        SliderId::ZoneBottom => cfg.zones.bottom_edge_ratio = snapped.round() / 100.0,
+        SliderId::ZoneCornerW => cfg.zones.corner_width_ratio = snapped.round() / 100.0,
+        SliderId::ZoneCornerH => cfg.zones.corner_height_ratio = snapped.round() / 100.0,
+        SliderId::VolHz => cfg.volume.update_hz = (snapped.round() as u32).clamp(1, 30),
+        SliderId::BriHz => cfg.brightness.update_hz = (snapped.round() as u32).clamp(1, 30),
+        SliderId::Deadzone => cfg.recognition.drag_deadzone_ratio = (snapped * 2.0).round() / 200.0,
+        SliderId::TapDuration => {
+            cfg.recognition.tap_max_duration_ms = (snapped.round() as u64).clamp(50, 1000);
+        }
+        SliderId::TapInterval => {
+            cfg.recognition.tap_interval_ms = (snapped.round() as u64).clamp(100, 1200);
+        }
+        SliderId::TapDrift => cfg.recognition.tap_max_drift_ratio = (snapped * 5.0).round() / 500.0,
+        SliderId::Debounce => {
+            cfg.recognition.action_debounce_ms = (snapped.round() as u64).min(5000);
+        }
+    }
+}
+
+fn slider_value_text(cfg: &EdgeTapConfig, id: SliderId) -> String {
+    match id {
+        SliderId::VolSpeed
+        | SliderId::BriSpeed
+        | SliderId::VolMin
+        | SliderId::VolMax
+        | SliderId::BriMin
+        | SliderId::BriMax
+        | SliderId::ZoneLeft
+        | SliderId::ZoneTop
+        | SliderId::ZoneRight
+        | SliderId::ZoneBottom
+        | SliderId::ZoneCornerW
+        | SliderId::ZoneCornerH => format!("{:.0}%", slider_value(cfg, id)),
+        SliderId::StepRatio | SliderId::Deadzone | SliderId::TapDrift => {
+            format!("{:.1}%", slider_value(cfg, id))
+        }
+        SliderId::VolHz | SliderId::BriHz => format!("{:.0} Hz", slider_value(cfg, id)),
+        SliderId::TapDuration | SliderId::TapInterval | SliderId::Debounce => {
+            format!("{:.0} ms", slider_value(cfg, id))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_slider(
+    hdc: HDC,
+    ui: &AppUiState,
+    hits: &mut Vec<HitZone>,
+    tracks: &mut Vec<(SliderId, RECT)>,
+    rc: RECT,
+    label: &str,
+    id: SliderId,
+    label_col: COLORREF,
+) {
+    let d = ui.dpi;
+    let s = |v: i32| scale_dpi(v, d);
+    let (lo, hi, _) = slider_spec(id);
+    let val = slider_value(&ui.cfg, id).clamp(lo, hi);
+    let ratio = if hi > lo {
+        ((val - lo) / (hi - lo)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dragging = ui.dragging_slider.is_some_and(|(sid, _)| sid == id);
+    let hovered = ui.hover_hit == Some(HitId::Slider(id)) || dragging;
+
+    draw_text(
+        hdc,
+        label,
+        RECT {
+            left: rc.left,
+            top: rc.top,
+            right: rc.right - s(48),
+            bottom: rc.top + s(18),
+        },
+        ui.font_small,
+        label_col,
+        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_NOPREFIX.0,
+    );
+    draw_text(
+        hdc,
+        &slider_value_text(&ui.cfg, id),
+        RECT {
+            left: rc.right - s(64),
+            top: rc.top,
+            right: rc.right,
+            bottom: rc.top + s(18),
+        },
+        ui.font_small,
+        if hovered { COL_AMBER } else { COL_TEXT_PRIMARY },
+        DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+    );
+
+    let kn_r = if hovered { s(8) } else { s(7) };
+    let tl = rc.left + s(7);
+    let tr = rc.right - s(7);
+    let tcy = rc.top + s(29);
+    let half_t = s(3).max(2);
+    let track_rc = RECT {
+        left: tl,
+        top: tcy - half_t,
+        right: tr,
+        bottom: tcy + half_t,
+    };
+    let track_w = (tr - tl).max(1);
+    let tx = tl + (track_w as f32 * ratio).round() as i32;
+
+    fill_round_rect(hdc, track_rc, half_t * 2, COL_TOGGLE_OFF, COL_TOGGLE_OFF, 1);
+    if tx > tl {
+        fill_round_rect(
+            hdc,
+            RECT {
+                left: tl,
+                top: track_rc.top,
+                right: tx.max(tl + half_t * 2).min(tr),
+                bottom: track_rc.bottom,
+            },
+            half_t * 2,
+            if hovered { COL_AMBER_HOVER } else { COL_AMBER },
+            if hovered { COL_AMBER_HOVER } else { COL_AMBER },
+            1,
+        );
+    }
+    unsafe {
+        if dragging {
+            let halo_p = CreatePen(PS_SOLID, s(2).max(1), COL_AMBER);
+            let halo_b = CreateSolidBrush(COL_BG_MAIN);
+            let op = SelectObject(hdc, HGDIOBJ(halo_p.0));
+            let ob = SelectObject(hdc, HGDIOBJ(halo_b.0));
+            let _ = Ellipse(
+                hdc,
+                tx - kn_r - s(2),
+                tcy - kn_r - s(2),
+                tx + kn_r + s(2),
+                tcy + kn_r + s(2),
+            );
+            SelectObject(hdc, ob);
+            SelectObject(hdc, op);
+            let _ = DeleteObject(HGDIOBJ(halo_b.0));
+            let _ = DeleteObject(HGDIOBJ(halo_p.0));
+        }
+        let kp = CreatePen(PS_SOLID, 1, COL_KNOB_DARK);
+        let kb = CreateSolidBrush(COL_KNOB_LIGHT);
+        let op = SelectObject(hdc, HGDIOBJ(kp.0));
+        let ob = SelectObject(hdc, HGDIOBJ(kb.0));
+        let _ = Ellipse(hdc, tx - kn_r, tcy - kn_r, tx + kn_r, tcy + kn_r);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(HGDIOBJ(kb.0));
+        let _ = DeleteObject(HGDIOBJ(kp.0));
+    }
+
+    let hit_rc = RECT {
+        left: tl - s(8),
+        top: tcy - s(12),
+        right: tr + s(8),
+        bottom: tcy + s(12),
+    };
+    hits.push(HitZone {
+        id: HitId::Slider(id),
+        rc: hit_rc,
+    });
+    tracks.push((id, track_rc));
+}
+
 fn edge_effective_color(cfg: &EdgeTapConfig, edge: Edge) -> (COLORREF, &'static str) {
     let extra = match edge {
         Edge::Left => cfg.extra_edges.left_action,
@@ -2228,19 +2286,12 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, rc: RECT) {
     let pr = scale_dpi(14, d);
     fill_round_rect(hdc, rc, pr, COL_PAD_BG, COL_AMBER, scale_dpi(2, d).max(1));
     let pad_in = scale_dpi(6, d);
-    let parse_r = |h: HWND, fb: f32, lo: f32| {
-        get_txt(h)
-            .trim()
-            .parse::<f32>()
-            .map(|v| (v / 100.0).clamp(lo, 0.35))
-            .unwrap_or(fb)
-    };
-    let lw_r = parse_r(ui.ed_left, ui.cfg.zones.left_edge_ratio, 0.03);
-    let tw_r = parse_r(ui.ed_top, ui.cfg.zones.top_edge_ratio, 0.03);
-    let rw_r = parse_r(ui.ed_right, ui.cfg.zones.right_edge_ratio, 0.03);
-    let bw_r = parse_r(ui.ed_bottom, ui.cfg.zones.bottom_edge_ratio, 0.03);
-    let cw_r = parse_r(ui.ed_corner_w, ui.cfg.zones.corner_width_ratio, 0.06);
-    let ch_r = parse_r(ui.ed_corner_h, ui.cfg.zones.corner_height_ratio, 0.06);
+    let lw_r = ui.cfg.zones.left_edge_ratio.clamp(0.03, 0.35);
+    let tw_r = ui.cfg.zones.top_edge_ratio.clamp(0.03, 0.35);
+    let rw_r = ui.cfg.zones.right_edge_ratio.clamp(0.03, 0.35);
+    let bw_r = ui.cfg.zones.bottom_edge_ratio.clamp(0.03, 0.35);
+    let cw_r = ui.cfg.zones.corner_width_ratio.clamp(0.06, 0.35);
+    let ch_r = ui.cfg.zones.corner_height_ratio.clamp(0.06, 0.35);
 
     let cw = (pw as f32 * cw_r) as i32;
     let ch = (ph as f32 * ch_r) as i32;
@@ -2384,7 +2435,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
     let (ox, oy) = content_offsets(client, d);
     let cx = |v: i32| s(v) + ox;
     let cy = |v: i32| s(v) + oy;
-    let mut hits = Vec::with_capacity(40);
+    let mut hits = Vec::with_capacity(48);
+    let mut slider_tracks: Vec<(SliderId, RECT)> = Vec::with_capacity(20);
 
     unsafe {
         FillRect(hdc, client, ui.br_main);
@@ -2549,9 +2601,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 title,
                 RECT {
                     left: rc.left + s(18),
-                    top: rc.top + s(7),
+                    top: rc.top + s(5),
                     right: rc.right - s(160),
-                    bottom: rc.top + s(29),
+                    bottom: rc.top + s(25),
                 },
                 ui.font_row,
                 COL_TEXT_PRIMARY,
@@ -2562,9 +2614,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 sub,
                 RECT {
                     left: rc.left + s(18),
-                    top: rc.top + s(28),
+                    top: rc.top + s(24),
                     right: rc.right - s(160),
-                    bottom: rc.bottom - s(6),
+                    bottom: rc.bottom - s(4),
                 },
                 ui.font_sub,
                 COL_TEXT_SEC,
@@ -2771,16 +2823,16 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         }
         // ===== PAGE 1: SLIDERS =====
         1 => {
-            section_hdr(68, "Volume slider");
-            let vcard = row_card(94, 108, false);
+            section_hdr(62, "Volume slider");
+            let vcard = row_card(84, 132, false);
             draw_text(
                 hdc,
                 "Volume",
                 RECT {
                     left: vcard.left + s(18),
-                    top: vcard.top + s(14),
+                    top: vcard.top + s(10),
                     right: vcard.left + s(140),
-                    bottom: vcard.top + s(40),
+                    bottom: vcard.top + s(38),
                 },
                 ui.font_row_bold,
                 COL_TEXT_PRIMARY,
@@ -2790,7 +2842,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 d,
                 vcard.right - s(18),
-                vcard.top + s(27),
+                vcard.top + s(24),
                 ui.cfg.volume.enabled,
                 ui.hover_hit == Some(HitId::ToggleVolEnabled),
             );
@@ -2803,7 +2855,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 ui,
                 &mut hits,
                 vcard.right - s(80),
-                vcard.top + s(27),
+                vcard.top + s(24),
                 56,
                 &EDGE_SHORT,
                 edge_to_idx(ui.cfg.volume.edge),
@@ -2814,7 +2866,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 ui,
                 &mut hits,
                 vcard.left + s(18 + 148),
-                vcard.top + s(76),
+                vcard.top + s(60),
                 71,
                 &AXIS_SHORT,
                 axis_to_idx(ui.cfg.volume.axis),
@@ -2825,9 +2877,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 "Flip",
                 RECT {
                     left: vcard.left + s(186),
-                    top: vcard.top + s(62),
+                    top: vcard.top + s(46),
                     right: vcard.left + s(226),
-                    bottom: vcard.top + s(90),
+                    bottom: vcard.top + s(74),
                 },
                 ui.font_small,
                 COL_TEXT_SEC,
@@ -2837,7 +2889,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 d,
                 vcard.left + s(272),
-                vcard.top + s(76),
+                vcard.top + s(60),
                 !ui.cfg.volume.up_increases,
                 ui.hover_hit == Some(HitId::ToggleVolInvert),
             );
@@ -2845,32 +2897,38 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 id: HitId::ToggleVolInvert,
                 rc: vft,
             });
-            for (lbl, lx) in [("Speed %", 304), ("Min %", 428), ("Max %", 538)] {
-                draw_text(
+            for (lbl, sid, sx) in [
+                ("Speed", SliderId::VolSpeed, 18),
+                ("Min level", SliderId::VolMin, 228),
+                ("Max level", SliderId::VolMax, 438),
+            ] {
+                draw_slider(
                     hdc,
-                    lbl,
+                    ui,
+                    &mut hits,
+                    &mut slider_tracks,
                     RECT {
-                        left: cx(CONTENT_X + lx),
-                        top: cy(156),
-                        right: cx(CONTENT_X + lx + 56),
-                        bottom: cy(184),
+                        left: vcard.left + s(sx),
+                        top: vcard.top + s(84),
+                        right: vcard.left + s(sx + 194),
+                        bottom: vcard.top + s(124),
                     },
-                    ui.font_small,
+                    lbl,
+                    sid,
                     COL_TEXT_SEC,
-                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
             }
 
-            section_hdr(218, "Brightness slider");
-            let bcard = row_card(244, 108, false);
+            section_hdr(226, "Brightness slider");
+            let bcard = row_card(248, 132, false);
             draw_text(
                 hdc,
                 "Brightness",
                 RECT {
                     left: bcard.left + s(18),
-                    top: bcard.top + s(14),
+                    top: bcard.top + s(10),
                     right: bcard.left + s(140),
-                    bottom: bcard.top + s(40),
+                    bottom: bcard.top + s(38),
                 },
                 ui.font_row_bold,
                 COL_TEXT_PRIMARY,
@@ -2880,7 +2938,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 d,
                 bcard.right - s(18),
-                bcard.top + s(27),
+                bcard.top + s(24),
                 ui.cfg.brightness.enabled,
                 ui.hover_hit == Some(HitId::ToggleBriEnabled),
             );
@@ -2893,7 +2951,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 ui,
                 &mut hits,
                 bcard.right - s(80),
-                bcard.top + s(27),
+                bcard.top + s(24),
                 56,
                 &EDGE_SHORT,
                 edge_to_idx(ui.cfg.brightness.edge),
@@ -2904,7 +2962,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 ui,
                 &mut hits,
                 bcard.left + s(18 + 148),
-                bcard.top + s(76),
+                bcard.top + s(60),
                 71,
                 &AXIS_SHORT,
                 axis_to_idx(ui.cfg.brightness.axis),
@@ -2915,9 +2973,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 "Flip",
                 RECT {
                     left: bcard.left + s(186),
-                    top: bcard.top + s(62),
+                    top: bcard.top + s(46),
                     right: bcard.left + s(226),
-                    bottom: bcard.top + s(90),
+                    bottom: bcard.top + s(74),
                 },
                 ui.font_small,
                 COL_TEXT_SEC,
@@ -2927,7 +2985,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 d,
                 bcard.left + s(272),
-                bcard.top + s(76),
+                bcard.top + s(60),
                 !ui.cfg.brightness.right_increases,
                 ui.hover_hit == Some(HitId::ToggleBriInvert),
             );
@@ -2935,47 +2993,53 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 id: HitId::ToggleBriInvert,
                 rc: bft,
             });
-            for (lbl, lx) in [("Speed %", 304), ("Min %", 428), ("Max %", 538)] {
-                draw_text(
+            for (lbl, sid, sx) in [
+                ("Speed", SliderId::BriSpeed, 18),
+                ("Min level", SliderId::BriMin, 228),
+                ("Max level", SliderId::BriMax, 438),
+            ] {
+                draw_slider(
                     hdc,
-                    lbl,
+                    ui,
+                    &mut hits,
+                    &mut slider_tracks,
                     RECT {
-                        left: cx(CONTENT_X + lx),
-                        top: cy(306),
-                        right: cx(CONTENT_X + lx + 56),
-                        bottom: cy(334),
+                        left: bcard.left + s(sx),
+                        top: bcard.top + s(84),
+                        right: bcard.left + s(sx + 194),
+                        bottom: bcard.top + s(124),
                     },
-                    ui.font_small,
+                    lbl,
+                    sid,
                     COL_TEXT_SEC,
-                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                 );
             }
 
-            section_hdr(368, "Other edges (video seek, scroll, tabs)");
+            section_hdr(390, "Other edges (video seek, scroll, tabs)");
             for (ry, title, sub, inv_val, inv_id) in [
                 (
-                    394,
+                    412,
                     "Bottom edge",
                     "Right = forward, Left = back (YouTube, VLC)",
                     ui.cfg.extra_edges.bottom_invert,
                     HitId::ToggleBottomInvert,
                 ),
                 (
-                    452,
+                    464,
                     "Left edge",
                     "Optional extra action (when Brightness moves)",
                     ui.cfg.extra_edges.left_invert,
                     HitId::ToggleLeftInvert,
                 ),
                 (
-                    510,
+                    516,
                     "Top edge",
                     "Optional scroll, tab switch, or seek",
                     ui.cfg.extra_edges.top_invert,
                     HitId::ToggleTopInvert,
                 ),
             ] {
-                let rc = row_card(ry, 50, false);
+                let rc = row_card(ry, 46, false);
                 row_titles(rc, title, Some(sub));
                 draw_text(
                     hdc,
@@ -3003,24 +3067,26 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                     rc: trc,
                 });
             }
-            draw_text(
+            draw_slider(
                 hdc,
-                "Step size (%)",
+                ui,
+                &mut hits,
+                &mut slider_tracks,
                 RECT {
-                    left: cx(CONTENT_X + 6),
-                    top: cy(574),
-                    right: cx(CONTENT_X + 100),
-                    bottom: cy(602),
+                    left: cx(CONTENT_X + 4),
+                    top: cy(570),
+                    right: cx(CONTENT_X + 276),
+                    bottom: cy(610),
                 },
-                ui.font_small,
+                "Step size",
+                SliderId::StepRatio,
                 COL_TEXT_SEC,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
             let sv = RECT {
                 left: cx(CONTENT_X + CONTENT_W - 104),
-                top: cy(572),
+                top: cy(574),
                 right: cx(CONTENT_X + CONTENT_W),
-                bottom: cy(606),
+                bottom: cy(608),
             };
             draw_pill_button(
                 hdc,
@@ -3216,58 +3282,64 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         }
         // ===== PAGE 3: ZONES =====
         3 => {
-            row_card(74, 276, false);
+            row_card(70, 266, false);
             draw_zone_map(
                 hdc,
                 ui,
                 RECT {
                     left: cx(CONTENT_X + 104),
-                    top: cy(98),
+                    top: cy(92),
                     right: cx(CONTENT_X + CONTENT_W - 104),
-                    bottom: cy(326),
+                    bottom: cy(314),
                 },
             );
-            section_hdr(366, "Zone sizes (% of touchpad)");
-            let zc1 = row_card(392, 54, false);
-            let zc2 = row_card(454, 54, false);
+            section_hdr(348, "Zone sizes (% of touchpad)");
+            let zc1 = row_card(374, 74, false);
+            let zc2 = row_card(456, 74, false);
             for (rc, items) in [
                 (
                     zc1,
                     [
-                        ("Left edge %", 18),
-                        ("Top edge %", 232),
-                        ("Right edge %", 446),
+                        ("Left edge", SliderId::ZoneLeft, 18),
+                        ("Top edge", SliderId::ZoneTop, 228),
+                        ("Right edge", SliderId::ZoneRight, 438),
                     ],
                 ),
                 (
                     zc2,
-                    [("Bottom %", 18), ("Corner W %", 232), ("Corner H %", 446)],
+                    [
+                        ("Bottom edge", SliderId::ZoneBottom, 18),
+                        ("Corner width", SliderId::ZoneCornerW, 228),
+                        ("Corner height", SliderId::ZoneCornerH, 438),
+                    ],
                 ),
             ] {
-                for (lbl, lx) in items {
-                    draw_text(
+                for (lbl, sid, sx) in items {
+                    draw_slider(
                         hdc,
-                        lbl,
+                        ui,
+                        &mut hits,
+                        &mut slider_tracks,
                         RECT {
-                            left: rc.left + s(lx),
-                            top: rc.top,
-                            right: rc.left + s(lx + 106),
-                            bottom: rc.bottom,
+                            left: rc.left + s(sx),
+                            top: rc.top + s(18),
+                            right: rc.left + s(sx + 194),
+                            bottom: rc.top + s(58),
                         },
-                        ui.font_row,
+                        lbl,
+                        sid,
                         COL_TEXT_PRIMARY,
-                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
                     );
                 }
             }
             draw_text(
                 hdc,
-                "Use larger numbers if edges feel hard to hit (edges 3–35%, corners 6–35%).",
+                "Drag sliders to resize zones live (edges 3–35%, corners 6–35%).",
                 RECT {
                     left: cx(CONTENT_X),
-                    top: cy(528),
+                    top: cy(546),
                     right: cx(CONTENT_X + 520),
-                    bottom: cy(558),
+                    bottom: cy(576),
                 },
                 ui.font_sub,
                 COL_TEXT_MUTED,
@@ -3275,9 +3347,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             );
             let sv = RECT {
                 left: cx(CONTENT_X + CONTENT_W - 104),
-                top: cy(524),
+                top: cy(542),
                 right: cx(CONTENT_X + CONTENT_W),
-                bottom: cy(558),
+                bottom: cy(576),
             };
             draw_pill_button(
                 hdc,
@@ -3295,16 +3367,16 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         }
         // ===== PAGE 4: ADVANCED =====
         4 => {
-            section_hdr(68, "Detection & backends");
-            let c1 = row_card(94, 146, false);
+            section_hdr(62, "Detection & backends");
+            let c1 = row_card(84, 148, false);
             draw_text(
                 hdc,
                 "Input mode",
                 RECT {
                     left: c1.left + s(18),
-                    top: c1.top + s(14),
-                    right: c1.left + s(110),
-                    bottom: c1.top + s(44),
+                    top: c1.top + s(12),
+                    right: c1.left + s(98),
+                    bottom: c1.top + s(40),
                 },
                 ui.font_small,
                 COL_TEXT_SEC,
@@ -3315,9 +3387,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 "Pause key",
                 RECT {
                     left: c1.left + s(358),
-                    top: c1.top + s(14),
+                    top: c1.top + s(12),
                     right: c1.left + s(434),
-                    bottom: c1.top + s(44),
+                    bottom: c1.top + s(40),
                 },
                 ui.font_small,
                 COL_TEXT_SEC,
@@ -3328,48 +3400,52 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 "Brightness",
                 RECT {
                     left: c1.left + s(18),
-                    top: c1.top + s(56),
-                    right: c1.left + s(110),
-                    bottom: c1.top + s(86),
+                    top: c1.top + s(60),
+                    right: c1.left + s(86),
+                    bottom: c1.top + s(90),
                 },
                 ui.font_small,
                 COL_TEXT_SEC,
                 DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
-            draw_text(
+            draw_slider(
                 hdc,
+                ui,
+                &mut hits,
+                &mut slider_tracks,
+                RECT {
+                    left: c1.left + s(234),
+                    top: c1.top + s(54),
+                    right: c1.left + s(346),
+                    bottom: c1.top + s(94),
+                },
                 "Vol Hz",
-                RECT {
-                    left: c1.left + s(278),
-                    top: c1.top + s(56),
-                    right: c1.left + s(324),
-                    bottom: c1.top + s(86),
-                },
-                ui.font_small,
+                SliderId::VolHz,
                 COL_TEXT_SEC,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
-            draw_text(
+            draw_slider(
                 hdc,
+                ui,
+                &mut hits,
+                &mut slider_tracks,
+                RECT {
+                    left: c1.left + s(362),
+                    top: c1.top + s(54),
+                    right: c1.left + s(474),
+                    bottom: c1.top + s(94),
+                },
                 "Bri Hz",
-                RECT {
-                    left: c1.left + s(386),
-                    top: c1.top + s(56),
-                    right: c1.left + s(432),
-                    bottom: c1.top + s(86),
-                },
-                ui.font_small,
+                SliderId::BriHz,
                 COL_TEXT_SEC,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
             draw_text(
                 hdc,
-                "DXVA2 probe",
+                "DXVA2",
                 RECT {
                     left: c1.left + s(494),
-                    top: c1.top + s(56),
+                    top: c1.top + s(60),
                     right: c1.left + s(576),
-                    bottom: c1.top + s(86),
+                    bottom: c1.top + s(90),
                 },
                 ui.font_small,
                 COL_TEXT_SEC,
@@ -3379,7 +3455,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 d,
                 c1.right - s(18),
-                c1.top + s(71),
+                c1.top + s(75),
                 ui.cfg.brightness.allow_dxva2_external,
                 ui.hover_hit == Some(HitId::ToggleDxva2),
             );
@@ -3392,7 +3468,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 "Auto screen-edge fallback when no touchpad is present",
                 RECT {
                     left: c1.left + s(18),
-                    top: c1.top + s(104),
+                    top: c1.top + s(106),
                     right: c1.right - s(80),
                     bottom: c1.bottom - s(10),
                 },
@@ -3404,7 +3480,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 d,
                 c1.right - s(18),
-                c1.top + s(118),
+                c1.top + s(121),
                 ui.cfg.app.allow_screen_edge_auto_fallback,
                 ui.hover_hit == Some(HitId::ToggleAutoFallback),
             );
@@ -3413,27 +3489,47 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 rc: fb_t,
             });
 
-            section_hdr(254, "Sensitivity & tap timing");
-            let c2 = row_card(280, 120, false);
-            for (lbl, lx) in [
-                ("Dead%", 18),
-                ("Tap ms", 136),
-                ("Gap ms", 262),
-                ("Drift%", 392),
-                ("Deb ms", 514),
+            section_hdr(244, "Sensitivity & tap timing");
+            let c2 = row_card(266, 172, false);
+            for (lbl, sid, sx) in [
+                ("Deadzone", SliderId::Deadzone, 18),
+                ("Tap time", SliderId::TapDuration, 228),
+                ("Tap gap", SliderId::TapInterval, 438),
             ] {
-                draw_text(
+                draw_slider(
                     hdc,
-                    lbl,
+                    ui,
+                    &mut hits,
+                    &mut slider_tracks,
                     RECT {
-                        left: c2.left + s(lx),
-                        top: c2.top + s(14),
-                        right: c2.left + s(lx + 56),
-                        bottom: c2.top + s(40),
+                        left: c2.left + s(sx),
+                        top: c2.top + s(12),
+                        right: c2.left + s(sx + 194),
+                        bottom: c2.top + s(52),
                     },
-                    ui.font_small,
+                    lbl,
+                    sid,
                     COL_TEXT_SEC,
-                    DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                );
+            }
+            for (lbl, sid, sx) in [
+                ("Finger drift", SliderId::TapDrift, 18),
+                ("Repeat delay", SliderId::Debounce, 334),
+            ] {
+                draw_slider(
+                    hdc,
+                    ui,
+                    &mut hits,
+                    &mut slider_tracks,
+                    RECT {
+                        left: c2.left + s(sx),
+                        top: c2.top + s(58),
+                        right: c2.left + s(sx + 298),
+                        bottom: c2.top + s(98),
+                    },
+                    lbl,
+                    sid,
+                    COL_TEXT_SEC,
                 );
             }
             for (lbl, lx, val, id) in [
@@ -3461,9 +3557,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                     lbl,
                     RECT {
                         left: c2.left + s(lx),
-                        top: c2.top + s(54),
+                        top: c2.top + s(108),
                         right: c2.left + s(lx + 110),
-                        bottom: c2.top + s(80),
+                        bottom: c2.top + s(134),
                     },
                     ui.font_small,
                     COL_TEXT_PRIMARY,
@@ -3473,7 +3569,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                     hdc,
                     d,
                     c2.left + s(lx + 160),
-                    c2.top + s(67),
+                    c2.top + s(121),
                     val,
                     ui.hover_hit == Some(id),
                 );
@@ -3496,7 +3592,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 ),
                 RECT {
                     left: c2.left + s(18),
-                    top: c2.top + s(88),
+                    top: c2.top + s(142),
                     right: c2.right - s(18),
                     bottom: c2.bottom - s(8),
                 },
@@ -3505,16 +3601,16 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
             );
 
-            section_hdr(414, "Exclusions & tools");
-            let c3 = row_card(440, 152, false);
+            section_hdr(448, "Exclusions & tools");
+            let c3 = row_card(470, 148, false);
             draw_text(
                 hdc,
                 "Ignore apps (e.g. game.exe)",
                 RECT {
                     left: c3.left + s(18),
-                    top: c3.top + s(10),
+                    top: c3.top + s(8),
                     right: c3.left + s(320),
-                    bottom: c3.top + s(30),
+                    bottom: c3.top + s(28),
                 },
                 ui.font_sub,
                 COL_TEXT_SEC,
@@ -3525,9 +3621,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 "Extra link types (beyond http/https)",
                 RECT {
                     left: c3.left + s(344),
-                    top: c3.top + s(10),
+                    top: c3.top + s(8),
                     right: c3.right - s(18),
-                    bottom: c3.top + s(30),
+                    bottom: c3.top + s(28),
                 },
                 ui.font_sub,
                 COL_TEXT_SEC,
@@ -3538,9 +3634,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 "e.g. slack, mailto (never logged).",
                 RECT {
                     left: c3.left + s(344),
-                    top: c3.top + s(64),
+                    top: c3.top + s(60),
                     right: c3.right - s(18),
-                    bottom: c3.top + s(86),
+                    bottom: c3.top + s(80),
                 },
                 ui.font_sub,
                 COL_TEXT_MUTED,
@@ -3556,9 +3652,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             ] {
                 let brc = RECT {
                     left: c3.left + s(bx),
-                    top: c3.top + s(104),
+                    top: c3.top + s(102),
                     right: c3.left + s(bx + bw),
-                    bottom: c3.top + s(138),
+                    bottom: c3.top + s(136),
                 };
                 draw_pill_button(hdc, ui, brc, lbl, primary, false, ui.hover_hit == Some(id));
                 hits.push(HitZone { id, rc: brc });
@@ -3802,10 +3898,12 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
     }
 
     ui.hit_zones = hits;
+    ui.slider_tracks = slider_tracks;
 }
 
 fn handle_hit_click(hwnd: HWND, id: HitId) {
     match id {
+        HitId::Slider(_) => {}
         HitId::Nav(p) => switch_page_unlocked(p),
         HitId::ToggleEnabled => {
             let snap = APP_UI.with(|c| {
@@ -4349,6 +4447,18 @@ unsafe extern "system" fn app_wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let dragged = APP_UI.with(|c| {
+                let mut g = c.try_borrow_mut().ok()?;
+                let ui = g.as_mut()?;
+                let (sid, trc) = ui.dragging_slider?;
+                let ratio = (x - trc.left) as f32 / (trc.right - trc.left).max(1) as f32;
+                apply_slider_ratio(&mut ui.cfg, sid, ratio);
+                Some(())
+            });
+            if dragged.is_some() {
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                return LRESULT(0);
+            }
             let hit = find_hit(x, y);
             let changed = APP_UI.with(|c| {
                 let mut g = c.try_borrow_mut().ok()?;
@@ -4395,7 +4505,47 @@ unsafe extern "system" fn app_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             if let Some(id) = find_hit(x, y) {
+                if let HitId::Slider(sid) = id {
+                    let started = APP_UI.with(|c| {
+                        let mut g = c.try_borrow_mut().ok()?;
+                        let ui = g.as_mut()?;
+                        let (_, trc) = ui.slider_tracks.iter().copied().find(|(s, _)| *s == sid)?;
+                        let ratio = (x - trc.left) as f32 / (trc.right - trc.left).max(1) as f32;
+                        apply_slider_ratio(&mut ui.cfg, sid, ratio);
+                        ui.dragging_slider = Some((sid, trc));
+                        ui.hover_hit = Some(id);
+                        Some(())
+                    });
+                    if started.is_some() {
+                        unsafe { SetCapture(hwnd) };
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    }
+                    return LRESULT(0);
+                }
                 handle_hit_click(hwnd, id);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let finished = APP_UI.with(|c| {
+                let mut g = c.try_borrow_mut().ok()?;
+                let ui = g.as_mut()?;
+                ui.dragging_slider.take()
+            });
+            if finished.is_some() {
+                let _ = unsafe { ReleaseCapture() };
+                quick_save_cfg("Saved", |_| {});
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            let finished = APP_UI.with(|c| {
+                let mut g = c.try_borrow_mut().ok()?;
+                let ui = g.as_mut()?;
+                ui.dragging_slider.take()
+            });
+            if finished.is_some() {
+                quick_save_cfg("Saved", |_| {});
             }
             LRESULT(0)
         }
@@ -4580,20 +4730,6 @@ unsafe extern "system" fn app_wnd_proc(
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             let code = (wparam.0 >> 16) & 0xFFFF;
-            if code == EN_CHANGE
-                && matches!(
-                    id,
-                    ID_ED_LEFT
-                        | ID_ED_TOP
-                        | ID_ED_RIGHT
-                        | ID_ED_BOTTOM
-                        | ID_ED_CORNER_W
-                        | ID_ED_CORNER_H
-                )
-            {
-                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
-                return LRESULT(0);
-            }
             if code == CBN_SELCHANGE
                 && matches!(id, ID_CMB_BOTTOM_ACT | ID_CMB_LEFT_ACT | ID_CMB_TOP_ACT)
             {
@@ -4840,92 +4976,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
 
     // Page 1: Sliders controls
     let p1 = &mut pages[1];
-    let ed_vol_sens = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "66",
-        ed_st,
-        CONTENT_X + 362,
-        158,
-        52,
-        24,
-        ID_ED_VOL_SENS,
-        font_small,
-        Some(p1),
-    );
-    let ed_vol_min = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "0",
-        ed_st,
-        CONTENT_X + 474,
-        158,
-        48,
-        24,
-        ID_ED_VOL_MIN,
-        font_small,
-        Some(p1),
-    );
-    let ed_vol_max = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "100",
-        ed_st,
-        CONTENT_X + 586,
-        158,
-        48,
-        24,
-        ID_ED_VOL_MAX,
-        font_small,
-        Some(p1),
-    );
-
-    let ed_bri_sens = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "66",
-        ed_st,
-        CONTENT_X + 362,
-        308,
-        52,
-        24,
-        ID_ED_BRI_SENS,
-        font_small,
-        Some(p1),
-    );
-    let ed_bri_min = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "0",
-        ed_st,
-        CONTENT_X + 474,
-        308,
-        48,
-        24,
-        ID_ED_BRI_MIN,
-        font_small,
-        Some(p1),
-    );
-    let ed_bri_max = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "100",
-        ed_st,
-        CONTENT_X + 586,
-        308,
-        48,
-        24,
-        ID_ED_BRI_MAX,
-        font_small,
-        Some(p1),
-    );
-
     let cmb_bottom_act = mk(
         hwnd,
         dpi,
@@ -4933,7 +4983,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         cmb_st,
         CONTENT_X + 360,
-        405,
+        423,
         166,
         200,
         ID_CMB_BOTTOM_ACT,
@@ -4948,7 +4998,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         cmb_st,
         CONTENT_X + 360,
-        463,
+        475,
         166,
         200,
         ID_CMB_LEFT_ACT,
@@ -4963,7 +5013,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         cmb_st,
         CONTENT_X + 360,
-        521,
+        527,
         166,
         200,
         ID_CMB_TOP_ACT,
@@ -4971,20 +5021,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         Some(p1),
     );
     add_combo_items(cmb_top_act, &EDGE_ACTION_LABELS);
-    let ed_step_ratio = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "6.0",
-        ed_st,
-        CONTENT_X + 104,
-        576,
-        56,
-        24,
-        ID_ED_STEP_RATIO,
-        font_small,
-        Some(p1),
-    );
 
     // Page 2: Corners controls
     let p2 = &mut pages[2];
@@ -5079,93 +5115,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         Some(p2),
     );
 
-    // Page 3: Zones controls
-    let p3 = &mut pages[3];
-    let ed_left = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        CONTENT_X + 130,
-        407,
-        68,
-        25,
-        ID_ED_LEFT,
-        font_row,
-        Some(p3),
-    );
-    let ed_top = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        CONTENT_X + 344,
-        407,
-        68,
-        25,
-        ID_ED_TOP,
-        font_row,
-        Some(p3),
-    );
-    let ed_right = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        CONTENT_X + 558,
-        407,
-        68,
-        25,
-        ID_ED_RIGHT,
-        font_row,
-        Some(p3),
-    );
-    let ed_bottom = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        CONTENT_X + 130,
-        469,
-        68,
-        25,
-        ID_ED_BOTTOM,
-        font_row,
-        Some(p3),
-    );
-    let ed_corner_w = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "18",
-        ed_st,
-        CONTENT_X + 344,
-        469,
-        68,
-        25,
-        ID_ED_CORNER_W,
-        font_row,
-        Some(p3),
-    );
-    let ed_corner_h = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "18",
-        ed_st,
-        CONTENT_X + 558,
-        469,
-        68,
-        25,
-        ID_ED_CORNER_H,
-        font_row,
-        Some(p3),
-    );
-
     // Page 4: Advanced controls
     let p4 = &mut pages[4];
     let cmb_mode = mk(
@@ -5175,7 +5124,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         cmb_st,
         CONTENT_X + 98,
-        108,
+        98,
         240,
         180,
         ID_CMB_MODE,
@@ -5190,7 +5139,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         cmb_st,
         CONTENT_X + 434,
-        108,
+        98,
         198,
         140,
         ID_CMB_PAUSE_HK,
@@ -5204,113 +5153,15 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 98,
-        150,
-        162,
+        CONTENT_X + 88,
+        148,
+        128,
         110,
         ID_CMB_BRI_BACKEND,
         font_small,
         Some(p4),
     );
     add_combo_items(cmb_bri_backend, &["WMI Internal", "Disabled"]);
-    let ed_vol_hz = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "12",
-        ed_st,
-        CONTENT_X + 328,
-        150,
-        46,
-        24,
-        0,
-        font_small,
-        Some(p4),
-    );
-    let ed_bri_hz = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "8",
-        ed_st,
-        CONTENT_X + 436,
-        150,
-        46,
-        24,
-        0,
-        font_small,
-        Some(p4),
-    );
-    let ed_deadzone = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "3.0",
-        ed_st,
-        CONTENT_X + 70,
-        294,
-        52,
-        24,
-        0,
-        font_small,
-        Some(p4),
-    );
-    let ed_tap_dur = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "250",
-        ed_st,
-        CONTENT_X + 190,
-        294,
-        54,
-        24,
-        0,
-        font_small,
-        Some(p4),
-    );
-    let ed_tap_int = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "350",
-        ed_st,
-        CONTENT_X + 318,
-        294,
-        54,
-        24,
-        0,
-        font_small,
-        Some(p4),
-    );
-    let ed_tap_drift = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "2.0",
-        ed_st,
-        CONTENT_X + 444,
-        294,
-        52,
-        24,
-        0,
-        font_small,
-        Some(p4),
-    );
-    let ed_debounce = mk(
-        hwnd,
-        dpi,
-        "EDIT",
-        "250",
-        ed_st,
-        CONTENT_X + 572,
-        294,
-        58,
-        24,
-        0,
-        font_small,
-        Some(p4),
-    );
     let ed_excluded = mk(
         hwnd,
         dpi,
@@ -5322,9 +5173,9 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             | ES_MULTILINE as u32
             | ES_WANTRETURN as u32,
         CONTENT_X + 18,
-        472,
+        500,
         308,
-        52,
+        50,
         0,
         font_small,
         Some(p4),
@@ -5336,7 +5187,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         "",
         ed_st,
         CONTENT_X + 344,
-        472,
+        500,
         288,
         25,
         0,
@@ -5360,6 +5211,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             active_page: 0,
             nav_anim_y: NAV_Y0 as f32,
             hover_hit: None,
+            dragging_slider: None,
             tracking_mouse: false,
             status_text: String::new(),
             status_tone: 0,
@@ -5371,6 +5223,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             installed_apps: Vec::new(),
             app_combo_entries: Vec::new(),
             hit_zones: Vec::new(),
+            slider_tracks: Vec::new(),
             page_ctrls: pages,
             layout,
             br_main,
@@ -5384,37 +5237,17 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             font_row_bold,
             font_sub,
             font_small,
-            ed_vol_sens,
-            ed_vol_min,
-            ed_vol_max,
-            ed_bri_sens,
-            ed_bri_min,
-            ed_bri_max,
             cmb_bottom_act,
             cmb_left_act,
             cmb_top_act,
-            ed_step_ratio,
             lst_slots,
             cmb_act_type,
             cmb_hotkey,
             cmb_app_list,
             ed_url,
-            ed_left,
-            ed_top,
-            ed_right,
-            ed_bottom,
-            ed_corner_w,
-            ed_corner_h,
             cmb_mode,
             cmb_pause_hk,
             cmb_bri_backend,
-            ed_vol_hz,
-            ed_bri_hz,
-            ed_deadzone,
-            ed_tap_dur,
-            ed_tap_int,
-            ed_tap_drift,
-            ed_debounce,
             ed_excluded,
             ed_schemes,
         });
