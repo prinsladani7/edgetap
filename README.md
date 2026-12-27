@@ -7,6 +7,16 @@
 - **Optional GitHub update checks only:** only queries `api.github.com/repos/prinsladani7/edgetap/releases` when **Look for new versions** is enabled (switch off in **About** for zero network access); downloads verify **SHA-256** via Windows `bcrypt.dll` before launching.
 - **Honest input-source semantics:** screen cursor coordinates (`ScreenPixels`) are never disguised as physical touchpad coordinates (`TouchpadNormalized`).
 
+## Quick Download (One File — Like `smooth`)
+
+[**Download `EdgeTap.exe`** (`v0.24.0`, ~`3.2 MB` — Windows 11 x64)](https://github.com/prinsladani7/edgetap/releases/download/v0.24.0/EdgeTap.exe)
+
+1. Click **`EdgeTap.exe`** above — it downloads straight to your **Downloads** folder with a rounded light-blue EdgeTap icon (**no ZIP, no PowerShell, no admin prompt**).
+2. **Double-click `EdgeTap.exe`** — it **automatically sets up EdgeTap at default settings** (Start Menu, Desktop shortcut, Installed Apps, zero wizard clicks) and opens **EdgeTap Settings** right away.
+3. **Double-click `EdgeTap.exe` again anytime** — it **opens (or focuses) EdgeTap Settings** immediately without resetting or re-installing your customized settings.
+
+> Unsigned release notice: binaries are not Authenticode-signed yet, so Windows SmartScreen may show "Unknown publisher" on first run. Checksums are on the [releases page](https://github.com/prinsladani7/edgetap/releases/tag/v0.24.0).
+
 ## Features
 
 | Gesture | Physical Touchpad Zone | Action |
@@ -47,15 +57,15 @@ Right-click the **EdgeTap** tray icon to:
 
 See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibility probe and which interactive finger tests still require human confirmation.
 
-## Quick Start (Single-File `EdgeTap-Setup.exe` — Recommended)
+## Quick Start (Single-File `EdgeTap.exe` — Recommended)
 
-1. Download and double-click **`EdgeTap-Setup.exe`** (`~2.16 MB` standalone single-file installer — **no ZIP extraction, no PowerShell, no Administrator/UAC required**, embedded `asInvoker` + `PerMonitorV2` + Common Controls v6 manifest, icon, and `VERSIONINFO`).
-2. Choose **Standard installation** (Start Menu, Installed Apps, optional Desktop shortcut & Start with Windows) or **Portable installation** (self-contained folder, zero registry changes).
-3. Setup validates the CRC-32 payload, install path safety, and free disk space (`>= 10 MB`), runs installation on a **non-blocking background thread** (no black console flashes), reports any warnings clearly, and writes `%LOCALAPPDATA%\EdgeTap\logs\setup.log`.
-4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
+1. Download and double-click **`EdgeTap.exe`** (standalone single-file app — **no ZIP extraction, no PowerShell, no Administrator/UAC required**, embedded `asInvoker` + `PerMonitorV2` + Common Controls v6 manifest, smooth 7-size `16`–`256 px` squircle icon, and `VERSIONINFO`).
+2. On first double-click, EdgeTap **automatically installs with default settings** (Start Menu, Desktop shortcut, Installed Apps) and launches **EdgeTap Settings** immediately — no wizard screens to click through.
+3. On any future double-click of `EdgeTap.exe`, it **opens or focuses EdgeTap Settings** right away (or upgrades silently while preserving `%LOCALAPPDATA%\EdgeTap\config.toml` if you downloaded a newer version).
+4. Want a custom install folder or **Portable mode**? Run `EdgeTap.exe --wizard` or use the silent CLI flags below.
 5. To uninstall (from **About > Uninstall...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.23.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.24.0-x86_64-pc-windows-msvc.zip`), legacy-updater alias (`EdgeTap-Setup.exe`), and `.sha256` files are published on the GitHub Release page alongside `EdgeTap.exe` (locally, `dist\` keeps only `EdgeTap.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 

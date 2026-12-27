@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.23.0',
+    [string]$Version = '0.24.0',
     [string]$TargetDir = 'target\x86_64-pc-windows-msvc\release'
 )
 
@@ -7,8 +7,11 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $AssetsDir = Join-Path $Root 'dist\release-assets'
 $Stage = Join-Path $AssetsDir "edgetap-$Version-x86_64-pc-windows-msvc"
-$OutExe = Join-Path $Root 'dist\EdgeTap-Setup.exe'
-$HashFile = Join-Path $AssetsDir 'EdgeTap-Setup.exe.sha256'
+$OutExe = Join-Path $Root 'dist\EdgeTap.exe'
+$LegacyRootExe = Join-Path $Root 'dist\EdgeTap-Setup.exe'
+$HashFile = Join-Path $AssetsDir 'EdgeTap.exe.sha256'
+$CompatExe = Join-Path $AssetsDir 'EdgeTap-Setup.exe'
+$CompatHashFile = Join-Path $AssetsDir 'EdgeTap-Setup.exe.sha256'
 $StubExe = Join-Path $Root "$TargetDir\Setup.exe"
 
 if (-not (Test-Path $StubExe)) { throw "Missing $StubExe. Build release binaries first." }
@@ -79,8 +82,11 @@ try {
     $outFs.Dispose()
 }
 
+if (Test-Path $LegacyRootExe) { Remove-Item -Force $LegacyRootExe }
+Copy-Item -Force $OutExe $CompatExe
 $hash = (Get-FileHash -Path $OutExe -Algorithm SHA256).Hash.ToLowerInvariant()
-Set-Content -Path $HashFile -Value "$hash  EdgeTap-Setup.exe" -Encoding ASCII
-Write-Host "Standalone installer built: $OutExe ($((Get-Item $OutExe).Length) bytes, $([math]::Round((Get-Item $OutExe).Length/1MB, 2)) MB)"
-Write-Host "CRC-32:  0x$($crc.ToString('x8'))"
+Set-Content -Path $HashFile -Value "$hash  EdgeTap.exe" -Encoding ASCII
+Set-Content -Path $CompatHashFile -Value "$hash  EdgeTap-Setup.exe" -Encoding ASCII
+Write-Host "Standalone smooth launcher built: $OutExe ($((Get-Item $OutExe).Length) bytes, $([math]::Round((Get-Item $OutExe).Length/1MB, 2)) MB)"
+Write-Host "CRC-32:  0x$($crc.ToString('x'))"
 Write-Host "SHA-256: $hash"

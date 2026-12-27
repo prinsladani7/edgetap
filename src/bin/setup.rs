@@ -466,9 +466,9 @@ mod win_setup {
             .or_else(|| known_folder(&FOLDERID_Programs))
     }
 
-    fn read_registered_install_location() -> Option<PathBuf> {
+    fn read_reg_sz_hkcu(subkey: &str, value_name: &str) -> Option<String> {
         use windows::Win32::System::Registry::{KEY_QUERY_VALUE, REG_VALUE_TYPE, RegQueryValueExW};
-        let sub = wide(UNINSTALL_KEY);
+        let sub = wide(subkey);
         let mut hkey = Default::default();
         if unsafe {
             RegOpenKeyExW(
@@ -483,7 +483,7 @@ mod win_setup {
         {
             return None;
         }
-        let name = wide("InstallLocation");
+        let name = wide(value_name);
         let mut size = 0u32;
         let mut rtype = REG_VALUE_TYPE(0);
         let ok = unsafe {
@@ -522,7 +522,7 @@ mod win_setup {
                 if trimmed.is_empty() {
                     None
                 } else {
-                    Some(PathBuf::from(trimmed))
+                    Some(trimmed.to_string())
                 }
             } else {
                 None
@@ -532,6 +532,37 @@ mod win_setup {
         };
         let _ = unsafe { RegCloseKey(hkey) };
         out
+    }
+
+    fn read_registered_install_location() -> Option<PathBuf> {
+        read_reg_sz_hkcu(UNINSTALL_KEY, "InstallLocation").map(PathBuf::from)
+    }
+
+    fn read_registered_version() -> Option<String> {
+        read_reg_sz_hkcu(UNINSTALL_KEY, "DisplayVersion")
+    }
+
+    fn is_autostart_registered() -> bool {
+        read_reg_sz_hkcu(RUN_KEY, RUN_VALUE).is_some()
+    }
+
+    fn parse_semver_triple(raw: &str) -> Option<(u32, u32, u32)> {
+        let s = raw.trim().trim_start_matches(['v', 'V']);
+        let mut parts = s.split(['.', '-', '+']);
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+        let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
+        Some((major, minor, patch))
+    }
+
+    fn launch_installed_settings(install_dir: &Path) -> Result<(), String> {
+        let exe = install_dir.join("edgetap.exe");
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(install_dir);
+        cmd.creation_flags(0x0000_0208); // CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch EdgeTap: {e}"))
     }
 
     pub fn is_safe_uninstall_dir(path: &Path) -> bool {
@@ -555,11 +586,13 @@ mod win_setup {
         })
     }
 
-    /// Stop any running `edgetap.exe` or `ptp_probe.exe` silently (CREATE_NO_WINDOW prevents console flashes!).
+    /// Stop any other running `edgetap.exe` or `ptp_probe.exe` silently (CREATE_NO_WINDOW prevents
+    /// console flashes; excludes `self_pid` because the standalone smooth launcher is named `EdgeTap.exe`).
     fn stop_running_edgetap() {
+        let pid_filter = format!("PID ne {}", std::process::id());
         for img in ["edgetap.exe", "ptp_probe.exe"] {
             let _ = Command::new("taskkill.exe")
-                .args(["/F", "/IM", img])
+                .args(["/F", "/FI", &pid_filter, "/IM", img])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
@@ -2620,8 +2653,61 @@ mod win_setup {
             return;
         }
 
-        if let Err(e) = run_setup_gui(exe_dir) {
-            log_setup(&format!("Setup GUI error: {e}"));
+        if has_flag("--wizard") {
+            if let Err(e) = run_setup_gui(exe_dir) {
+                log_setup(&format!("Setup GUI error: {e}"));
+                msg_box(HWND::default(), "EdgeTap Setup Error", &e, true);
+                std::process::exit(1);
+            }
+            return;
+        }
+
+        // Smooth single-file double-click UX (`EdgeTap.exe`):
+        // - Already installed at this version (or newer): open/focus EdgeTap Settings immediately.
+        // - Not installed yet (or older version installed): auto-install/upgrade silently at default
+        //   settings (preserving config & autostart on upgrades) and launch EdgeTap Settings right away.
+        let reg_dir = read_registered_install_location();
+        let reg_ver = read_registered_version().and_then(|s| parse_semver_triple(&s));
+        let cur_ver = parse_semver_triple(APP_VERSION);
+        if let (Some(inst_dir), Some(iv), Some(cv)) = (&reg_dir, reg_ver, cur_ver)
+            && inst_dir.join("edgetap.exe").is_file()
+            && iv >= cv
+        {
+            if let Err(e) = launch_installed_settings(inst_dir) {
+                log_setup(&format!("Reopen settings error: {e}"));
+                msg_box(HWND::default(), "EdgeTap Error", &e, true);
+                std::process::exit(1);
+            }
+            return;
+        }
+
+        let is_upgrade = reg_dir
+            .as_ref()
+            .is_some_and(|d| d.join("edgetap.exe").is_file());
+        let install_dir = if is_upgrade {
+            reg_dir.unwrap_or_else(default_install_dir)
+        } else {
+            default_install_dir()
+        };
+        let keep_autostart = if is_upgrade {
+            is_autostart_registered()
+        } else {
+            false
+        };
+        let opts = InstallOptions {
+            source_dir: exe_dir,
+            install_dir,
+            portable: false,
+            desktop_shortcut: true,
+            start_menu_shortcut: true,
+            autostart: keep_autostart,
+            register_app: true,
+            launch_after: true,
+            desktop_dir_override: None,
+            programs_dir_override: None,
+        };
+        if let Err(e) = perform_install(&opts, |_, _| {}) {
+            log_setup(&format!("Auto-setup error: {e}"));
             msg_box(HWND::default(), "EdgeTap Setup Error", &e, true);
             std::process::exit(1);
         }

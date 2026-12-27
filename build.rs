@@ -36,30 +36,30 @@ fn main() {
     res.extend_from_slice(&[0xFF, 0xFF, 0x00, 0x00]); // Name = 0
     res.extend_from_slice(&[0u8; 16]); // DataVersion, MemoryFlags, LanguageId, Version, Characteristics
 
-    // 1. Multi-resolution icon (16x16 = ID 1, 32x32 = ID 2, 48x48 = ID 3)
-    let icon16 = build_ico_dib(16);
-    let icon32 = build_ico_dib(32);
-    let icon48 = build_ico_dib(48);
-    append_res_entry(&mut res, 3, 1, 0x0409, &icon16); // RT_ICON #1
-    append_res_entry(&mut res, 3, 2, 0x0409, &icon32); // RT_ICON #2
-    append_res_entry(&mut res, 3, 3, 0x0409, &icon48); // RT_ICON #3
+    // 1. Multi-resolution smooth SDF squircle icon (16, 24, 32, 48, 64, 128, 256)
+    let sizes: [usize; 7] = [16, 24, 32, 48, 64, 128, 256];
+    let icons: Vec<(usize, Vec<u8>, u16)> = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, &sz)| (sz, build_ico_dib(sz), (i + 1) as u16))
+        .collect();
+    for (_, data, id) in &icons {
+        append_res_entry(&mut res, 3, *id, 0x0409, data); // RT_ICON
+    }
 
     let mut group = Vec::new();
     group.extend_from_slice(&0u16.to_le_bytes()); // reserved
     group.extend_from_slice(&1u16.to_le_bytes()); // type = icon
-    group.extend_from_slice(&3u16.to_le_bytes()); // count = 3
-    for (sz, data_len, id) in [
-        (16u8, icon16.len(), 1u16),
-        (32u8, icon32.len(), 2u16),
-        (48u8, icon48.len(), 3u16),
-    ] {
-        group.push(sz);
-        group.push(sz);
+    group.extend_from_slice(&(icons.len() as u16).to_le_bytes()); // count = 7
+    for (sz, data, id) in &icons {
+        let dim = if *sz >= 256 { 0u8 } else { *sz as u8 };
+        group.push(dim);
+        group.push(dim);
         group.push(0);
         group.push(0);
         group.extend_from_slice(&1u16.to_le_bytes());
         group.extend_from_slice(&32u16.to_le_bytes());
-        group.extend_from_slice(&(data_len as u32).to_le_bytes());
+        group.extend_from_slice(&(data.len() as u32).to_le_bytes());
         group.extend_from_slice(&id.to_le_bytes());
     }
     append_res_entry(&mut res, 14, 1, 0x0409, &group); // RT_GROUP_ICON #1
@@ -133,6 +133,29 @@ fn append_res_entry(out: &mut Vec<u8>, res_type: u16, res_id: u16, lang: u16, da
     }
 }
 
+fn sdf_round_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hw - r);
+    let qy = (py - cy).abs() - (hh - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+fn lerp_u8(a: f32, b: f32, t: f32) -> u8 {
+    (a + (b - a) * t.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u8
+}
+
+fn blend_rgba(dst: &mut (f32, f32, f32, f32), rgb: (f32, f32, f32), cov: f32) {
+    let a = cov.clamp(0.0, 1.0);
+    if a <= 0.001 {
+        return;
+    }
+    // Premultiplied-alpha Porter-Duff source-over
+    let inv = 1.0 - a;
+    dst.0 = dst.0 * inv + rgb.0 * a;
+    dst.1 = dst.1 * inv + rgb.1 * a;
+    dst.2 = dst.2 * inv + rgb.2 * a;
+    dst.3 = dst.3 * inv + a;
+}
+
 fn build_ico_dib(size: usize) -> Vec<u8> {
     let w = size as u32;
     let h = size as u32;
@@ -153,46 +176,113 @@ fn build_ico_dib(size: usize) -> Vec<u8> {
     buf.extend_from_slice(&0u32.to_le_bytes());
     buf.extend_from_slice(&0u32.to_le_bytes());
 
+    let n = size as f32;
+    let aa = (1.0 / n).max(0.004);
     let mut top_down = Vec::with_capacity(size * size * 4);
-    let sx = |v: f32| (v * (size as f32 / 32.0)).round() as i32;
-    let pad_l = sx(2.0);
-    let pad_r = (size as i32 - 1) - sx(2.0);
-    let pad_t = sx(5.0);
-    let pad_b = (size as i32 - 1) - sx(5.0);
 
-    for y in 0..size as i32 {
-        for x in 0..size as i32 {
-            let in_pad = x >= pad_l && x <= pad_r && y >= pad_t && y <= pad_b;
-            let rounded_corner = (x == pad_l || x == pad_r) && (y == pad_t || y == pad_b);
-            let is_border =
-                in_pad && !rounded_corner && (x == pad_l || x == pad_r || y == pad_t || y == pad_b);
-            let is_right_strip = x >= pad_r - sx(4.0).max(2)
-                && x < pad_r
-                && y >= pad_t + sx(4.0).max(2)
-                && y <= pad_b - sx(4.0).max(2);
-            let is_bottom_strip = x >= pad_l + sx(4.0).max(2)
-                && x <= pad_r - sx(6.0).max(3)
-                && y >= pad_b - sx(4.0).max(2)
-                && y < pad_b;
-            let is_corner_dot = x >= pad_l + sx(2.0).max(1)
-                && x <= pad_l + sx(5.0).max(3)
-                && y >= pad_t + sx(2.0).max(1)
-                && y <= pad_t + sx(5.0).max(3);
+    // Sleek dark rounded squircle tile with harmonious light-blue touchpad strips (inspired by modern Win11/smooth icons)
+    for iy in 0..size {
+        let ny = (iy as f32 + 0.5) / n;
+        for ix in 0..size {
+            let nx = (ix as f32 + 0.5) / n;
+            let mut px = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
 
-            let (a, r, g, b) = if !in_pad || rounded_corner {
-                (0x00u8, 0x00u8, 0x00u8, 0x00u8)
-            } else if is_border {
-                (0xFF, 0x14, 0xB8, 0xA6) // crisp teal #14B8A6
-            } else if is_right_strip {
-                (0xFF, 0x38, 0xBD, 0xF8) // cyan volume #38BDF8
-            } else if is_bottom_strip {
-                (0xFF, 0xF5, 0x9E, 0x0B) // amber brightness #F59E0B
-            } else if is_corner_dot {
-                (0xFF, 0x5E, 0xEA, 0xD4) // mint corner tap #5EEAD4
+            // Outer squircle tile (0.04..0.96, radius 0.23)
+            let d_tile = sdf_round_box(nx, ny, 0.50, 0.50, 0.46, 0.46, 0.23);
+            let cov_tile = (0.5 - d_tile / aa).clamp(0.0, 1.0);
+            if cov_tile > 0.001 {
+                let g = ((ny - 0.04) / 0.92).clamp(0.0, 1.0);
+                // Smooth dark slate-navy gradient (#141D2E -> #090D16)
+                let bg = (
+                    20.0 * (1.0 - g) + 9.0 * g,
+                    29.0 * (1.0 - g) + 13.0 * g,
+                    46.0 * (1.0 - g) + 22.0 * g,
+                );
+                blend_rgba(&mut px, bg, cov_tile);
+
+                // Subtle luminous light-blue inner rim stroke along tile edge
+                let rim_w = (0.020f32).max(aa * 0.9);
+                let d_rim = (d_tile + rim_w * 0.5).abs() - rim_w * 0.5;
+                let cov_rim = (0.5 - d_rim / aa).clamp(0.0, 1.0) * cov_tile;
+                if cov_rim > 0.001 {
+                    let rg = (1.0 - g) * 0.7 + 0.3;
+                    blend_rgba(
+                        &mut px,
+                        (
+                            56.0 * rg + 28.0 * (1.0 - rg),
+                            130.0 * rg + 66.0 * (1.0 - rg),
+                            192.0 * rg + 106.0 * (1.0 - rg),
+                        ),
+                        cov_rim * 0.65,
+                    );
+                }
+
+                // Soft inner touchpad plate subtle frame
+                let d_pad = sdf_round_box(nx, ny, 0.50, 0.50, 0.33, 0.33, 0.11);
+                let cov_pad = (0.5 - d_pad / aa).clamp(0.0, 1.0);
+                if cov_pad > 0.001 {
+                    blend_rgba(&mut px, (11.0, 17.0, 28.0), cov_pad * 0.55);
+                }
+
+                // 1. Top-left rounded corner tap pill (bright ice blue #BAE6FD)
+                let d_tl = sdf_round_box(nx, ny, 0.31, 0.31, 0.11, 0.11, 0.065);
+                let cov_tl = (0.5 - d_tl / aa).clamp(0.0, 1.0);
+                if cov_tl > 0.001 {
+                    blend_rgba(&mut px, (186.0, 230.0, 253.0), cov_tl);
+                }
+
+                // 2. Right vertical Volume slider pill (#38BDF8 -> #56B8FF)
+                let d_vol = sdf_round_box(nx, ny, 0.69, 0.42, 0.105, 0.22, 0.075);
+                let cov_vol = (0.5 - d_vol / aa).clamp(0.0, 1.0);
+                if cov_vol > 0.001 {
+                    let vt = ((ny - 0.20) / 0.44).clamp(0.0, 1.0);
+                    blend_rgba(
+                        &mut px,
+                        (
+                            130.0 * (1.0 - vt) + 56.0 * vt,
+                            212.0 * (1.0 - vt) + 178.0 * vt,
+                            255.0,
+                        ),
+                        cov_vol,
+                    );
+                }
+
+                // 3. Left vertical Brightness slider pill (airy sky blue #7DD3FC)
+                let d_bri = sdf_round_box(nx, ny, 0.31, 0.55, 0.105, 0.095, 0.06);
+                let cov_bri = (0.5 - d_bri / aa).clamp(0.0, 1.0);
+                if cov_bri > 0.001 {
+                    blend_rgba(&mut px, (125.0, 211.0, 252.0), cov_bri);
+                }
+
+                // 4. Bottom horizontal Video-Seek bar pill (crisp periwinkle light-blue #60A5FA)
+                let d_seek = sdf_round_box(nx, ny, 0.50, 0.725, 0.295, 0.072, 0.055);
+                let cov_seek = (0.5 - d_seek / aa).clamp(0.0, 1.0);
+                if cov_seek > 0.001 {
+                    let st = ((nx - 0.20) / 0.60).clamp(0.0, 1.0);
+                    blend_rgba(
+                        &mut px,
+                        (
+                            96.0 * (1.0 - st) + 86.0 * st,
+                            165.0 * (1.0 - st) + 184.0 * st,
+                            250.0 * (1.0 - st) + 255.0 * st,
+                        ),
+                        cov_seek,
+                    );
+                }
+            }
+
+            // Un-premultiply straight alpha BGRA for Windows 32-bit ICO DIB
+            let a_u8 = lerp_u8(0.0, 255.0, px.3);
+            let (r, g, b) = if px.3 > 0.001 {
+                (
+                    (px.0 / px.3).round().clamp(0.0, 255.0) as u8,
+                    (px.1 / px.3).round().clamp(0.0, 255.0) as u8,
+                    (px.2 / px.3).round().clamp(0.0, 255.0) as u8,
+                )
             } else {
-                (0xFF, 0x0F, 0x17, 0x2A) // slate #0F172A
+                (0, 0, 0)
             };
-            top_down.extend_from_slice(&[b, g, r, a]);
+            top_down.extend_from_slice(&[b, g, r, a_u8]);
         }
     }
 
@@ -204,7 +294,7 @@ fn build_ico_dib(size: usize) -> Vec<u8> {
     for y in (0..size).rev() {
         let mut row = vec![0u8; and_row_bytes as usize];
         for x in 0..size {
-            if top_down[y * row_len + x * 4 + 3] == 0 {
+            if top_down[y * row_len + x * 4 + 3] < 16 {
                 row[x / 8] |= 1 << (7 - (x % 8));
             }
         }

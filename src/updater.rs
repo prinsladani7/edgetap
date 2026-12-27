@@ -376,14 +376,19 @@ pub fn parse_github_releases_json(json: &str) -> Option<ReleaseInfo> {
                     .get("browser_download_url")
                     .and_then(JsonVal::as_str)
                     .filter(|u| parse_allowed_https_url(u).is_some());
-                if name.eq_ignore_ascii_case("EdgeTap-Setup.exe") {
+                if name.eq_ignore_ascii_case("EdgeTap.exe")
+                    || (name.eq_ignore_ascii_case("EdgeTap-Setup.exe") && setup_url.is_none())
+                {
                     setup_url = dl.map(str::to_string);
                     setup_size = asset.get("size").and_then(JsonVal::as_u64).unwrap_or(0);
                     setup_sha256 = asset
                         .get("digest")
                         .and_then(JsonVal::as_str)
                         .and_then(parse_sha256_file);
-                } else if name.eq_ignore_ascii_case("EdgeTap-Setup.exe.sha256") {
+                } else if name.eq_ignore_ascii_case("EdgeTap.exe.sha256")
+                    || (name.eq_ignore_ascii_case("EdgeTap-Setup.exe.sha256")
+                        && sha256_file_url.is_none())
+                {
                     sha256_file_url = dl.map(str::to_string);
                 }
             }
@@ -711,7 +716,7 @@ mod win_net {
         let setup_url = info
             .setup_url
             .as_deref()
-            .ok_or_else(|| "This release has no EdgeTap-Setup.exe asset.".to_string())?;
+            .ok_or_else(|| "This release has no EdgeTap.exe asset.".to_string())?;
         let expected_sha = match &info.setup_sha256 {
             Some(h) => h.clone(),
             None => {
@@ -834,6 +839,30 @@ mod tests {
         assert!(parse_allowed_https_url("https://evil.com/EdgeTap-Setup.exe").is_none());
         assert!(parse_allowed_https_url("https://github.com@evil.com/x").is_none());
         assert!(parse_allowed_https_url("https://github.com:8080/x").is_none());
+    }
+
+    #[test]
+    fn parses_github_release_preferring_edgetap_exe() {
+        let sample = r#"[
+          {"tag_name":"v0.24.0","draft":false,"prerelease":true,"html_url":"https://github.com/prinsladani7/edgetap/releases/tag/v0.24.0","assets":[
+            {"name":"EdgeTap-Setup.exe","size":100,"browser_download_url":"https://github.com/prinsladani7/edgetap/releases/download/v0.24.0/EdgeTap-Setup.exe"},
+            {"name":"EdgeTap.exe","size":200,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","browser_download_url":"https://github.com/prinsladani7/edgetap/releases/download/v0.24.0/EdgeTap.exe"},
+            {"name":"EdgeTap.exe.sha256","size":77,"browser_download_url":"https://github.com/prinsladani7/edgetap/releases/download/v0.24.0/EdgeTap.exe.sha256"}
+          ]}
+        ]"#;
+        let info = parse_github_releases_json(sample).expect("parsed release");
+        assert_eq!(info.version, "0.24.0");
+        assert_eq!(
+            info.setup_url.as_deref(),
+            Some("https://github.com/prinsladani7/edgetap/releases/download/v0.24.0/EdgeTap.exe")
+        );
+        assert_eq!(
+            info.sha256_file_url.as_deref(),
+            Some(
+                "https://github.com/prinsladani7/edgetap/releases/download/v0.24.0/EdgeTap.exe.sha256"
+            )
+        );
+        assert_eq!(info.setup_size, 200);
     }
 
     #[test]
