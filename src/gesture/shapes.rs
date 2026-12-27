@@ -663,6 +663,9 @@ mod tests {
         let horiz = synth_polyline(&[(0.20, 0.50), (0.80, 0.50)], 10);
         assert!(recognize_shape(&horiz, 0.18, 0.72).is_none());
 
+        let diag = synth_polyline(&[(0.20, 0.20), (0.80, 0.80)], 12);
+        assert!(recognize_shape(&diag, 0.18, 0.72).is_none());
+
         let tiny = synth_polyline(
             &[
                 (0.48, 0.48),
@@ -674,5 +677,157 @@ mod tests {
             4,
         );
         assert!(recognize_shape(&tiny, 0.18, 0.72).is_none());
+    }
+
+    #[test]
+    fn stress_tests_jitter_wide_touchpad_aspect_and_wrist_skew() {
+        let base_cases: Vec<(ShapeKind, Vec<(f32, f32)>)> = vec![
+            (
+                ShapeKind::Circle,
+                (0..=36)
+                    .map(|i| {
+                        let a = (i as f32 / 36.0) * std::f32::consts::TAU;
+                        (0.50 + 0.20 * a.cos(), 0.50 + 0.20 * a.sin())
+                    })
+                    .collect(),
+            ),
+            (
+                ShapeKind::Square,
+                synth_polyline(
+                    &[
+                        (0.30, 0.25),
+                        (0.70, 0.25),
+                        (0.70, 0.75),
+                        (0.30, 0.75),
+                        (0.30, 0.25),
+                    ],
+                    8,
+                ),
+            ),
+            (
+                ShapeKind::Triangle,
+                synth_polyline(
+                    &[(0.50, 0.22), (0.74, 0.76), (0.26, 0.76), (0.50, 0.22)],
+                    10,
+                ),
+            ),
+            (
+                ShapeKind::Z,
+                synth_polyline(&[(0.28, 0.24), (0.72, 0.24), (0.28, 0.76), (0.72, 0.76)], 8),
+            ),
+            (
+                ShapeKind::W,
+                synth_polyline(
+                    &[
+                        (0.20, 0.25),
+                        (0.35, 0.75),
+                        (0.50, 0.42),
+                        (0.65, 0.75),
+                        (0.80, 0.25),
+                    ],
+                    6,
+                ),
+            ),
+            (
+                ShapeKind::N,
+                synth_polyline(&[(0.30, 0.75), (0.30, 0.25), (0.70, 0.75), (0.70, 0.25)], 8),
+            ),
+            (
+                ShapeKind::M,
+                synth_polyline(
+                    &[
+                        (0.22, 0.75),
+                        (0.22, 0.25),
+                        (0.50, 0.56),
+                        (0.78, 0.25),
+                        (0.78, 0.75),
+                    ],
+                    6,
+                ),
+            ),
+            (
+                ShapeKind::V,
+                synth_polyline(&[(0.28, 0.24), (0.50, 0.78), (0.72, 0.24)], 10),
+            ),
+            (ShapeKind::U, {
+                let mut pts = vec![(0.30, 0.24), (0.30, 0.54)];
+                for i in 1..=16 {
+                    let a = std::f32::consts::PI * (1.0 - i as f32 / 16.0);
+                    pts.push((0.50 + 0.20 * a.cos(), 0.54 + 0.22 * a.sin()));
+                }
+                pts.push((0.70, 0.24));
+                pts
+            }),
+            (ShapeKind::S, {
+                vec![
+                    (0.68, 0.26),
+                    (0.60, 0.20),
+                    (0.48, 0.19),
+                    (0.36, 0.24),
+                    (0.32, 0.34),
+                    (0.38, 0.43),
+                    (0.50, 0.49),
+                    (0.62, 0.55),
+                    (0.68, 0.65),
+                    (0.64, 0.75),
+                    (0.52, 0.80),
+                    (0.40, 0.79),
+                    (0.32, 0.72),
+                ]
+            }),
+        ];
+
+        for (expected, pts) in &base_cases {
+            // 1. Deterministic hand-drawn jitter (±0.012)
+            let jittered: Vec<(f32, f32)> = pts
+                .iter()
+                .enumerate()
+                .map(|(i, &(x, y))| {
+                    let jx = (i as f32 * 1.7).sin() * 0.012;
+                    let jy = (i as f32 * 2.3).cos() * 0.012;
+                    ((x + jx).clamp(0.0, 1.0), (y + jy).clamp(0.0, 1.0))
+                })
+                .collect();
+            let jr = recognize_shape(&jittered, 0.18, 0.72);
+            assert_eq!(
+                jr.map(|(s, _)| s),
+                Some(*expected),
+                "jittered {expected:?} got {jr:?}"
+            );
+
+            // 2. Natural wrist skew (±9 deg)
+            for ang in [-0.157f32, 0.157f32] {
+                let (sn, cs) = ang.sin_cos();
+                let skewed: Vec<(f32, f32)> = pts
+                    .iter()
+                    .map(|&(x, y)| {
+                        let dx = x - 0.5;
+                        let dy = y - 0.5;
+                        (
+                            (0.5 + dx * cs - dy * sn).clamp(0.0, 1.0),
+                            (0.5 + dx * sn + dy * cs).clamp(0.0, 1.0),
+                        )
+                    })
+                    .collect();
+                let sr = recognize_shape(&skewed, 0.18, 0.72);
+                assert_eq!(
+                    sr.map(|(s, _)| s),
+                    Some(*expected),
+                    "skewed({ang}) {expected:?} got {sr:?}"
+                );
+            }
+
+            // 3. Wide laptop touchpad aspect distortion (1.4x horizontal stretch)
+            let wide: Vec<(f32, f32)> = pts
+                .iter()
+                .map(|&(x, y)| ((0.5 + (x - 0.5) * 1.35).clamp(0.0, 1.0), y))
+                .collect();
+            let wr = recognize_shape(&wide, 0.18, 0.72);
+            assert_eq!(
+                wr.map(|(s, _)| s),
+                Some(*expected),
+                "wide-aspect {expected:?} got {wr:?}"
+            );
+        }
     }
 }

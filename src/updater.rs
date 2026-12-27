@@ -3,7 +3,7 @@
 //! - Sends **zero** user data, IDs, telemetry, or system info (only `User-Agent: EdgeTap/<ver>`).
 //! - Queries `/repos/prinsladani7/edgetap/releases?per_page=8` so published pre-releases are found.
 //! - Enforces HTTPS + strict GitHub host allowlist on **every** redirect hop.
-//! - Verifies SHA-256 of downloaded `EdgeTap-Setup.exe` via Windows `BCrypt` before launching.
+//! - Verifies SHA-256 of downloaded `EdgeTap.exe` via Windows `BCrypt` before launching.
 //! - Never installs silently on its own; only runs when the user explicitly clicks Update.
 
 use std::path::{Path, PathBuf};
@@ -733,8 +733,8 @@ mod win_net {
         crate::config::ensure_not_reparse_point(dest_dir)
             .map_err(|e| format!("Unsafe update folder: {e}"))?;
         fs::create_dir_all(dest_dir).map_err(|e| format!("Could not create update folder: {e}"))?;
-        let part_path = dest_dir.join(format!("EdgeTap-Setup-{}.exe.part", info.version));
-        let final_path = dest_dir.join(format!("EdgeTap-Setup-{}.exe", info.version));
+        let part_path = dest_dir.join(format!("EdgeTap-{}.exe.part", info.version));
+        let final_path = dest_dir.join(format!("EdgeTap-{}.exe", info.version));
         let _ = fs::remove_file(&part_path);
 
         let mut file = File::create(&part_path)
@@ -801,7 +801,7 @@ pub fn launch_verified_update(setup_path: &Path) -> Result<bool, String> {
     let is_installed = install_dir.join("Uninstall.exe").is_file();
     let mut cmd = std::process::Command::new(setup_path);
     if is_installed {
-        cmd.args(["--silent", "--install-dir"])
+        cmd.args(["--silent", "--preserve-autostart", "--install-dir"])
             .arg(install_dir)
             .arg("--launch");
     }

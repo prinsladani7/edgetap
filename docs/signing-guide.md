@@ -41,6 +41,48 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a `
 signtool verify /pa /v dist\EdgeTap.exe
 ```
 
+## Automated Signing Workflow (`.github/workflows/release.yml`)
+
+EdgeTap includes an opt-in `workflow_dispatch` GitHub Actions workflow at `.github/workflows/release.yml` that builds, optionally signs (both the inner binaries before packaging and the final `dist\EdgeTap.exe` launcher after appending the payload), verifies signatures with `signtool verify /pa /v`, refreshes `checksums.txt` / `.sha256` files, and uploads the release artifacts.
+
+To run it: **GitHub → Actions → `Signed Release (Opt-In)` → Run workflow** and enter `version` without a leading `v` (for example `0.27.0`).
+
+### Option A — Microsoft Artifact Signing (recommended)
+
+Configure these repository secrets (**Settings → Secrets and variables → Actions**):
+
+| Secret | Value |
+|---|---|
+| `AZURE_TENANT_ID` | Microsoft Entra ID tenant ID |
+| `AZURE_CLIENT_ID` | App registration / service principal client ID (assigned *Certificate Profile Signer* role) |
+| `AZURE_CLIENT_SECRET` | Service principal client secret |
+| `TRUSTED_SIGNING_ENDPOINT` | Region endpoint URL (e.g. `https://eus.codesigning.azure.net/`) |
+| `TRUSTED_SIGNING_ACCOUNT` | Artifact Signing account name |
+| `TRUSTED_SIGNING_PROFILE` | Public-trust certificate profile name |
+
+### Option B — `.pfx` Code Signing Certificate
+
+| Secret | Value |
+|---|---|
+| `CODESIGN_PFX_BASE64` | Base64-encoded `.pfx` certificate file |
+| `CODESIGN_PFX_PASSWORD` | Password protecting the `.pfx` file |
+
+The workflow writes the `.pfx` temporarily to `$env:RUNNER_TEMP` and deletes it inside a `finally` block. If neither secret set is configured, the workflow runs cleanly in `unsigned` mode without faking any signature.
+
+## SignPath Foundation Open-Source Application Brief
+
+Ready-to-paste details for applying at `https://signpath.org/` (free code signing for eligible OSS projects):
+
+- **Project name:** EdgeTap
+- **Repository:** `https://github.com/prinsladani7/edgetap` (public, MIT License)
+- **Description:** Lightweight native Rust + Win32 Windows 11 laptop Precision Touchpad utility for edge sliders (volume, brightness, video seek), corner multi-tap shortcuts, and single-finger drawn shape gestures. Zero telemetry, zero network calls except optional user-triggered GitHub release checks, zero shell-injection surface.
+- **Build system:** Reproducible GitHub Actions (`windows-latest`, `dtolnay/rust-toolchain@stable`, `cargo build --release --locked --target x86_64-pc-windows-msvc`).
+- **Artifacts signed:** `edgetap.exe`, `ptp_probe.exe`, `Setup.exe`, and the standalone launcher `EdgeTap.exe` (with identical copy `EdgeTap-Setup.exe`).
+
+## About Browser `Unconfirmed XXXXXX.crdownload` Files
+
+While downloading any executable in Chrome or Chromium-based Edge, the **browser** creates a temporary file named `Unconfirmed <digits>.crdownload` inside `Downloads` until the download and Safe Browsing check finish, then automatically renames it to `EdgeTap.exe`. EdgeTap cannot hide or suppress that browser-managed file — if Explorer still shows an old icon after `EdgeTap.exe` appears (producing *"Item Not Found"* on delete), press **`F5`** to refresh the folder.
+
 ## Additional Best Practices
 
 - Submit newly signed releases to Microsoft Security Intelligence if Defender flags a brand-new hash.

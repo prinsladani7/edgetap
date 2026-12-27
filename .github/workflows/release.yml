@@ -1,0 +1,172 @@
+name: Signed Release (Opt-In)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.27.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-sign-and-package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Validate release version input
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:RELEASE_VERSION -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release version: '$env:RELEASE_VERSION'"
+          }
+
+      - name: Verify fmt, clippy, and tests
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --all-features -- -D warnings
+          cargo test --locked
+
+      - name: Build release binaries
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Detect configured Authenticode signing method
+        id: sign_mode
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          TRUSTED_SIGNING_ACCOUNT: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
+        run: |
+          if ($env:AZURE_TENANT_ID -and $env:TRUSTED_SIGNING_ACCOUNT) {
+            "mode=artifact_signing" >> $env:GITHUB_OUTPUT
+          } elseif ($env:CODESIGN_PFX_BASE64) {
+            "mode=pfx" >> $env:GITHUB_OUTPUT
+          } else {
+            "mode=unsigned" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Sign inner binaries (Microsoft Artifact Signing)
+        if: steps.sign_mode.outputs.mode == 'artifact_signing'
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+          files-folder: target\x86_64-pc-windows-msvc\release
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign inner binaries (PFX Certificate)
+        if: steps.sign_mode.outputs.mode == 'pfx'
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
+          try {
+            $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse | Where-Object FullName -Match "x64" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+            & $signtool sign /f $pfx /p $env:CODESIGN_PFX_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+              target\x86_64-pc-windows-msvc\release\edgetap.exe `
+              target\x86_64-pc-windows-msvc\release\ptp_probe.exe `
+              target\x86_64-pc-windows-msvc\release\Setup.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfx
+          }
+
+      - name: Package EdgeTap.exe and portable ZIP
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          .\scripts\package.ps1 -Version "$env:RELEASE_VERSION"
+          if (-not $?) { exit 1 }
+          .\scripts\build-installer.ps1 -Version "$env:RELEASE_VERSION"
+          if (-not $?) { exit 1 }
+
+      - name: Sign final EdgeTap.exe (Microsoft Artifact Signing)
+        if: steps.sign_mode.outputs.mode == 'artifact_signing'
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.TRUSTED_SIGNING_PROFILE }}
+          files-folder: dist
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Sign final EdgeTap.exe (PFX Certificate)
+        if: steps.sign_mode.outputs.mode == 'pfx'
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
+          try {
+            $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse | Where-Object FullName -Match "x64" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+            & $signtool sign /f $pfx /p $env:CODESIGN_PFX_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\EdgeTap.exe
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfx
+          }
+
+      - name: Verify final EdgeTap.exe signature
+        if: steps.sign_mode.outputs.mode != 'unsigned'
+        shell: pwsh
+        run: |
+          $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Filter signtool.exe -Recurse | Where-Object FullName -Match "x64" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          & $signtool verify /pa /v dist\EdgeTap.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Refresh checksums and compat alias
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          SIGN_MODE: ${{ steps.sign_mode.outputs.mode }}
+        run: |
+          Copy-Item -Force dist\EdgeTap.exe dist\release-assets\EdgeTap-Setup.exe
+          $hash = (Get-FileHash -Path dist\EdgeTap.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path dist\release-assets\EdgeTap.exe.sha256 -Value "$hash  EdgeTap.exe" -Encoding ASCII
+          Set-Content -Path dist\release-assets\EdgeTap-Setup.exe.sha256 -Value "$hash  EdgeTap-Setup.exe" -Encoding ASCII
+          Copy-Item -Force "dist\release-assets\edgetap-$env:RELEASE_VERSION-x86_64-pc-windows-msvc\checksums.txt" dist\release-assets\checksums.txt
+          Write-Host "Signing mode: $env:SIGN_MODE"
+          Write-Host "EdgeTap.exe SHA-256: $hash"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: edgetap-${{ inputs.version }}-${{ steps.sign_mode.outputs.mode }}
+          path: |
+            dist/EdgeTap.exe
+            dist/release-assets/EdgeTap.exe.sha256
+            dist/release-assets/EdgeTap-Setup.exe
+            dist/release-assets/EdgeTap-Setup.exe.sha256
+            dist/release-assets/edgetap-${{ inputs.version }}-x86_64-pc-windows-msvc.zip
+            dist/release-assets/edgetap-${{ inputs.version }}-x86_64-pc-windows-msvc.zip.sha256
+            dist/release-assets/checksums.txt

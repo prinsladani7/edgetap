@@ -30,8 +30,11 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated & live checks run (`v0.26.0`):
-- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`46/46`, incl. new `multi_ico_contains_seven_resolutions_including_256`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- 144-DPI visual inspection (`p0_new_app_logo.png` & zoomed `logo_crop.png`): confirmed the new light-blue rounded squircle logo renders razor-sharp natively in the sidebar header and window titlebar: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade via `EdgeTap.exe --silent --install-dir D:\dm3\EdgeTap` (`DisplayVersion=0.26.0`, `edgetap.ico = 372,526` B 7-size icon, user `config.toml` SHA-256 unchanged `07820353...F31`, installed `edgetap.exe` SHA-256 matched `checksums.txt`, `PID 9224`: `0.82 MB` WS trimmed / `1.91 MB` private / `0.0 ms` CPU delta over 5s / `7` threads / `165` handles): **PASS**
-- SmartScreen warning removal for public downloads: **BLOCKED** pending a trusted Authenticode certificate (documented in [signing-guide.md](signing-guide.md); no bypass/evasion attempted).
+Additional automated & live checks run (`v0.27.0`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`47/47`, incl. new `stress_tests_jitter_wide_touchpad_aspect_and_wrist_skew` covering all 10 shapes under jitter, ±9° wrist skew, and 1.35× wide-touchpad aspect stretch), `cargo build --release --locked --target x86_64-pc-windows-msvc`: **PASS**
+- Isolated portable E2E (`dist\EdgeTap.exe --silent --portable --install-dir <tmp>`): **PASS** (exit `0`, `edgetap.ico = 372,526` B 7-size icon, Uninstall registry unchanged `0.26.0 -> 0.26.0`)
+- Corrupt CRC rejection on scratched `EdgeTap.exe` copy (flipped 1 byte in overlay payload): **PASS** (exit `1`, zero files extracted)
+- 144-DPI visual verification of all 8 pages (`General`, `Sliders`, `Corners`, `Shapes`, `Zones`, `Advanced`, `Privacy`, `About`) + Bootstrap `Reset Shapes` modal + `Esc` dismiss (`MODAL AFTER ESC: 0`): **PASS**
+- Live `%LOCALAPPDATA%\Programs\EdgeTap` upgrade via `EdgeTap.exe --silent --preserve-autostart --install-dir <dir>` (`DisplayVersion=0.27.0`, `config.toml` SHA-256 unchanged `006583A1...3D2`, `Run` autostart state preserved, installed `edgetap.exe` SHA-256 matched `checksums.txt`, `PID 9740`: `1.67 MB` WS trimmed / `3.66 MB` settled, `4.75 MB` private, `0.0 ms` CPU delta over 5s): **PASS**
+- SmartScreen warning removal for public downloads: **BLOCKED** pending a trusted Authenticode certificate (opt-in `.github/workflows/release.yml` + [signing-guide.md](signing-guide.md) ready; no bypass/evasion attempted).
+- Browser `Unconfirmed 980204.crdownload` file suppression: **NOT APPLICABLE** (managed by Chrome during download/Safe Browsing check; verified `Unconfirmed 980204.crdownload` is already gone from `D:\Downloads` after Chrome renamed it to `EdgeTap.exe`).

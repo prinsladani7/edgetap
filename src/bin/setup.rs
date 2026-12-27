@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Professional Standalone Single-File Setup & Uninstall Wizard for EdgeTap (`EdgeTap-Setup.exe`).
+//! Professional Standalone Single-File Smooth App & Uninstall Wizard for EdgeTap (`EdgeTap.exe`).
 //!
 //! - Common Controls v6 + Per-Monitor DPI Awareness V2 + `asInvoker` manifest (no UAC Installer Detection!)
 //! - CRC-32-verified appended payload overlay (standalone single `.exe` — no ZIP extraction needed!)
@@ -225,12 +225,13 @@ mod win_setup {
 
         let Some(manifest_start) = file_len.checked_sub(OVERLAY_FOOTER_LEN + manifest_len) else {
             return OverlayState::Corrupt(
-                "Installer file appears truncated or corrupted. Please re-download EdgeTap-Setup.exe.".to_string(),
+                "Installer file appears truncated or corrupted. Please re-download EdgeTap.exe."
+                    .to_string(),
             );
         };
         if payload_offset >= manifest_start || manifest_len > 1024 * 1024 {
             return OverlayState::Corrupt(
-                "Installer metadata is invalid or corrupted. Please re-download EdgeTap-Setup.exe."
+                "Installer metadata is invalid or corrupted. Please re-download EdgeTap.exe."
                     .to_string(),
             );
         }
@@ -241,12 +242,13 @@ mod win_setup {
         let mut body = vec![0u8; body_len];
         if f.read_exact(&mut body).is_err() {
             return OverlayState::Corrupt(
-                "Installer payload could not be read completely. Please re-download EdgeTap-Setup.exe.".to_string(),
+                "Installer payload could not be read completely. Please re-download EdgeTap.exe."
+                    .to_string(),
             );
         }
         if crc32(&body) != expected_crc {
             return OverlayState::Corrupt(
-                "Installer integrity check failed (CRC-32 mismatch). The download may be corrupted or incomplete — please re-download EdgeTap-Setup.exe.".to_string(),
+                "Installer integrity check failed (CRC-32 mismatch). The download may be corrupted or incomplete — please re-download EdgeTap.exe.".to_string(),
             );
         }
 
@@ -843,7 +845,7 @@ mod win_setup {
 
         if overlay.is_none() && !opts.source_dir.join("edgetap.exe").is_file() {
             let msg = format!(
-                "No embedded payload or edgetap.exe was found next to Setup.exe ('{}').\r\nPlease download EdgeTap-Setup.exe directly or extract the full ZIP archive.",
+                "No embedded payload or edgetap.exe was found next to Setup.exe ('{}').\r\nPlease download EdgeTap.exe directly or extract the full ZIP archive.",
                 opts.source_dir.display()
             );
             log_setup(&msg);
@@ -2639,7 +2641,13 @@ mod win_setup {
                 portable: has_flag("--portable"),
                 desktop_shortcut: !has_flag("--no-desktop-shortcut"),
                 start_menu_shortcut: !has_flag("--no-start-menu"),
-                autostart: has_flag("--autostart"),
+                autostart: if has_flag("--autostart") {
+                    true
+                } else if has_flag("--preserve-autostart") {
+                    is_autostart_registered()
+                } else {
+                    false
+                },
                 register_app: !has_flag("--no-register-app"),
                 launch_after: has_flag("--launch"),
                 desktop_dir_override: flag_val("--desktop-dir"),
