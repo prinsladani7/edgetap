@@ -30,9 +30,11 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated checks run (`v0.16.0`):
-- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`37/37`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_EXIT=0`, `DisplayVersion=0.16.0`, user `config.toml` SHA-256 unchanged): **PASS**
-- Live clickable header `ON` pill toggle test (`1 -> 0 -> 1` synced with `chk_enabled_live`): **PASS**
-- 144-DPI visual inspection of all 5 pages (`p0_home.png`, `p1_sliders.png`, `p2_corners.png`, `p3_zones.png`, `p4_advanced.png`) confirming double-buffered rendering, vector sidebar icons, elevated rounded cards, rounded touchpad zones, `Segoe UI Variable Text`, and owner-drawn rounded buttons (`Save`, `Uninstall...`, secondary) with zero clipping or overlap: **PASS**
-- Human subjective feel check of resize/hover/page-switch animation smoothness and cursor hand states: **NOT VERIFIED** (requires interactive user desktop testing).
+Additional automated & live checks run (`v0.17.0`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`41/41`: `5` lib including 4 updater tests + `7` action_policy + `6` config_validation + `23` gesture_sequences), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- Live `D:\dm3\EdgeTap` upgrade (`UPGRADE_EXIT=0`, `DisplayVersion=0.17.0`, user `config.toml` SHA-256 unchanged `23FF355E...0B80`): **PASS**
+- Live 144-DPI click & persistence checks (`Trigger key` `Alt` ↔ `Ctrl` with live subtitle update; `Privacy` `Keep local error logs` `true` ↔ `false` ↔ `true`; `About` `Look again` live HTTPS query to GitHub Releases showing `"This is the newest version · looked at 3:28 PM"` and persisting `last_update_check_unix`): **PASS**
+- 144-DPI visual inspection of all 7 pages (`General`, `Sliders`, `Corners` + `Open an App` Spotify editor, `Zones`, `Advanced`, `Privacy`, `About`) confirming Smooth dark-obsidian + warm-amber theme, owner-drawn amber Corners row selection (`LST_ITEM_HEIGHT=33`), clean `Ignore apps` box (no white scrollbar), zero clipping or overlap: **PASS**
+- Idle resource sample (`v0.17.0`, 5s): `0.30 MB` WS (trimmed), `2.02 MB` private bytes, `0.0 ms` CPU delta (`0.00%`): **PASS**
+- End-to-end download + BCrypt SHA-256 verify + silent self-upgrade from a real higher-semver GitHub release (`v0.18.0+`): **NOT VERIFIED** (requires a future published release with a higher version than `0.17.0`)
+- Human subjective feel check of resize/hover/page-switch/toggle animation smoothness and physical finger gestures: **NOT VERIFIED** (requires interactive user desktop testing).

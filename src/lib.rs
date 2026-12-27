@@ -3,6 +3,7 @@ pub mod events;
 pub mod gesture;
 pub mod icon;
 pub mod logging;
+pub mod updater;
 
 #[cfg(windows)]
 pub mod actions;

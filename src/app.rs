@@ -336,6 +336,7 @@ pub struct OsdEvent {
 }
 
 type OsdHook = Arc<dyn Fn(OsdEvent) + Send + Sync>;
+type UpdateListener = Arc<Mutex<Option<fn()>>>;
 
 enum ActionJob {
     SetVolume(f32),
@@ -440,6 +441,9 @@ pub struct AppController {
     audio_lazy: Option<Arc<LazyCoreAudio>>,
     brightness_lazy: Option<Arc<LazyWmiBrightness>>,
     osd_hook: Arc<Mutex<Option<OsdHook>>>,
+    update_status: Arc<Mutex<crate::updater::UpdateStatus>>,
+    update_busy: Arc<AtomicBool>,
+    update_listener: UpdateListener,
     engine_thread: Option<JoinHandle<()>>,
     action_thread: Option<JoinHandle<()>>,
 }
@@ -453,6 +457,7 @@ impl AppController {
         let logger = LocalLogger::new(Some(&config_dir));
         let report = EdgeTapConfig::load_or_create(&config_path);
         let cfg = report.config.clone();
+        logger.set_file_logging(cfg.app.enable_logging);
 
         logger.info(
             "app",
@@ -557,11 +562,15 @@ impl AppController {
             audio_lazy: Some(audio_lazy),
             brightness_lazy: Some(brightness_lazy),
             osd_hook,
+            update_status: Arc::new(Mutex::new(crate::updater::UpdateStatus::NotChecked)),
+            update_busy: Arc::new(AtomicBool::new(false)),
+            update_listener: Arc::new(Mutex::new(None)),
             engine_thread: Some(engine_thread),
             action_thread: Some(action_thread),
         });
 
         controller.apply_input_mode(cfg.app.input_mode, cfg.app.allow_screen_edge_auto_fallback);
+        controller.maybe_schedule_auto_update_check();
         trim_working_set();
         Ok(controller)
     }
@@ -731,8 +740,207 @@ impl AppController {
         Ok(())
     }
 
+    pub fn set_update_listener(&self, cb: Option<fn()>) {
+        *self
+            .update_listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = cb;
+    }
+
+    pub fn update_status(&self) -> crate::updater::UpdateStatus {
+        self.update_status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn set_update_status(&self, next: crate::updater::UpdateStatus) {
+        *self.update_status.lock().unwrap_or_else(|p| p.into_inner()) = next;
+        let cb = *self
+            .update_listener
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(f) = cb {
+            f();
+        }
+    }
+
+    pub fn set_file_logging(&self, enabled: bool) {
+        self.logger.set_file_logging(enabled);
+    }
+
+    fn maybe_schedule_auto_update_check(self: &Arc<Self>) {
+        let cfg = self.config();
+        if !cfg.app.check_updates {
+            return;
+        }
+        let now = crate::updater::current_unix_secs();
+        if cfg.app.last_update_check_unix > 0
+            && now.saturating_sub(cfg.app.last_update_check_unix)
+                < crate::updater::UPDATE_CHECK_INTERVAL_SECS
+        {
+            return;
+        }
+        let me = Arc::clone(self);
+        let _ = thread::Builder::new()
+            .name("edgetap-update-init".to_string())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                // Keep cold startup instant and idle RAM minimal before a single background check.
+                thread::sleep(Duration::from_secs(10));
+                if me.config().app.check_updates {
+                    me.start_update_check(false);
+                }
+            });
+    }
+
+    pub fn start_update_check(self: &Arc<Self>, force: bool) {
+        let cfg = self.config();
+        if !force && !cfg.app.check_updates {
+            return;
+        }
+        if self
+            .update_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.set_update_status(crate::updater::UpdateStatus::Checking);
+        let me = Arc::clone(self);
+        let spawned = thread::Builder::new()
+            .name("edgetap-update-check".to_string())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let res = crate::updater::check_latest_release();
+                let checked_at = crate::updater::format_local_clock_now();
+                match res {
+                    Ok(Some(info)) => {
+                        let mut updated = me.config();
+                        updated.app.last_update_check_unix = crate::updater::current_unix_secs();
+                        let _ = me.save_config_quiet(updated);
+                        if crate::updater::is_newer_version(
+                            &info.version,
+                            env!("CARGO_PKG_VERSION"),
+                        ) {
+                            me.logger.info(
+                                "updater",
+                                &format!("New version available: {}", info.tag_name),
+                            );
+                            me.set_update_status(crate::updater::UpdateStatus::UpdateAvailable {
+                                info,
+                                checked_at,
+                            });
+                        } else {
+                            me.set_update_status(crate::updater::UpdateStatus::UpToDate {
+                                checked_at,
+                            });
+                        }
+                    }
+                    Ok(None) => {
+                        me.set_update_status(crate::updater::UpdateStatus::UpToDate { checked_at });
+                    }
+                    Err(message) => {
+                        me.logger.warn("updater", &message);
+                        me.set_update_status(crate::updater::UpdateStatus::Error { message });
+                    }
+                }
+                me.update_busy.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.update_busy.store(false, Ordering::Release);
+            self.set_update_status(crate::updater::UpdateStatus::Error {
+                message: "Could not start update checker thread.".to_string(),
+            });
+        }
+    }
+
+    pub fn start_update_download(self: &Arc<Self>, info: crate::updater::ReleaseInfo) {
+        if self
+            .update_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let ver = info.version.clone();
+        self.set_update_status(crate::updater::UpdateStatus::Downloading {
+            version: ver.clone(),
+            percent: 0,
+        });
+        let me = Arc::clone(self);
+        let dest_dir = self.config_dir.join("updates");
+        let spawned = thread::Builder::new()
+            .name("edgetap-update-dl".to_string())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let ver_cb = ver.clone();
+                let me_cb = Arc::clone(&me);
+                let res = crate::updater::download_and_verify_installer(&info, &dest_dir, |pct| {
+                    me_cb.set_update_status(crate::updater::UpdateStatus::Downloading {
+                        version: ver_cb.clone(),
+                        percent: pct,
+                    });
+                });
+                match res {
+                    Ok(path) => {
+                        me.logger.info(
+                            "updater",
+                            &format!("Verified update installer ready for v{ver}"),
+                        );
+                        me.set_update_status(crate::updater::UpdateStatus::ReadyToInstall {
+                            version: ver,
+                            path,
+                        });
+                    }
+                    Err(message) => {
+                        me.logger.warn("updater", &message);
+                        me.set_update_status(crate::updater::UpdateStatus::Error { message });
+                    }
+                }
+                me.update_busy.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.update_busy.store(false, Ordering::Release);
+            self.set_update_status(crate::updater::UpdateStatus::Error {
+                message: "Could not start update download thread.".to_string(),
+            });
+        }
+    }
+
+    pub fn save_config_quiet(&self, new_cfg: EdgeTapConfig) -> Result<(), String> {
+        let prev_mode = self.config().app.input_mode;
+        let prev_auto = self.config().app.allow_screen_edge_auto_fallback;
+        save_config_atomic(&self.config_path, &new_cfg).map_err(|e| e.to_string())?;
+        self.logger.set_file_logging(new_cfg.app.enable_logging);
+        let mode = new_cfg.app.input_mode;
+        let auto = new_cfg.app.allow_screen_edge_auto_fallback;
+        let allow_screen_edge = mode == InputMode::ScreenEdgeFallback || auto;
+        *self.config.lock().unwrap_or_else(|p| p.into_inner()) = new_cfg.clone();
+        if let Ok(mut rep) = self.config_report.lock() {
+            rep.config = new_cfg.clone();
+            rep.issues.clear();
+            rep.used_fallback_defaults = false;
+        }
+        *self
+            .shared_engine_cfg
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = (new_cfg.clone(), allow_screen_edge);
+        let _ = self
+            .action_tx
+            .try_send(ActionJob::ReloadExecutor(Box::new(new_cfg)));
+        let _ = self
+            .event_tx
+            .try_send(InputEvent::Reset(ResetReason::ConfigReloaded));
+        if mode != prev_mode || auto != prev_auto {
+            self.apply_input_mode(mode, auto);
+        }
+        Ok(())
+    }
+
     pub fn save_and_reload_config(&self, new_cfg: EdgeTapConfig) -> Result<(), String> {
         save_config_atomic(&self.config_path, &new_cfg).map_err(|e| e.to_string())?;
+        self.logger.set_file_logging(new_cfg.app.enable_logging);
         let mode = new_cfg.app.input_mode;
         let auto = new_cfg.app.allow_screen_edge_auto_fallback;
         let allow_screen_edge = mode == InputMode::ScreenEdgeFallback || auto;

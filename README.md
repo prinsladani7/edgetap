@@ -3,7 +3,8 @@
 **EdgeTap** is a lightweight, native **Rust + Win32/COM** background utility for Windows 11 (`x86_64-pc-windows-msvc`) that maps physical laptop **touchpad** edge slides and corner double/triple taps to system controls and safe custom actions.
 
 - **No Electron, no Tauri, no WebView, no always-open web UI.**
-- **No kernel driver, no Administrator rights required, no networking or telemetry.**
+- **No kernel driver, no Administrator rights required, no account, no tracking or telemetry.**
+- **Optional GitHub update checks only:** only queries `api.github.com/repos/prinsladani7/edgetap/releases` when **Look for new versions** is enabled (switch off in **About** for zero network access); downloads verify **SHA-256** via Windows `bcrypt.dll` before launching.
 - **Honest input-source semantics:** screen cursor coordinates (`ScreenPixels`) are never disguised as physical touchpad coordinates (`TouchpadNormalized`).
 
 ## Features
@@ -26,12 +27,14 @@ Right-click the **EdgeTap** tray icon to:
 - View the **exact active input mode** and backend availability (`Touchpad mode available (RawInput PTP)` vs `Touchpad scoped mode (WM_POINTER)` vs `Screen-edge fallback active (display edges)` vs `Disabled`)
 - Toggle **Enabled**, **Pause Gestures**, **Speaker Mute**, or **Microphone Mute** (with instant OSD cue)
 - Switch **Input Mode**
-- Open the **minimal, plain-English 5-page native Win32 EdgeTap App Window** (`900×640` minimum, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Common Controls v6, Per-Monitor DPI V2, dark slate header/sidebar + teal accent, rounded cards) — also opens automatically on interactive launch, and clicking the shortcut a second time focuses the existing window!
-  - **Home:** friendly live Touchpad Map, simple On/Off & Pause toggles, **Trigger key** selector (`Hold Alt` / `Hold Ctrl` / `Hold Shift` / `No key needed`), **Windows slider bar (Vol / Bri)** toggle, **Start with Windows**, and a **3-step How to Use** guide — zero jargon.
-  - **Sliders:** plain-English Volume (Right edge) & Brightness (Left edge) sliders (turn on, edge, direction, flip, speed %, min/max %) plus **Other Edges** (**Bottom edge: Video Seek** for YouTube/VLC by default, plus optional Left/Top edges).
-  - **Corners:** aligned list of all 8 corner tap shortcuts with friendly labels (`Mute / Unmute Sound`, `Lock Computer`, `Open: Spotify`, `Open: Brave`, `Open a Website`, 21 shortcuts). To open any app, just pick it from the **`Pick an app:`** dropdown (enumerates **all** Start Menu & Microsoft Store/MSIX apps via `shell:AppsFolder` — including Spotify, Chrome, Brave, VS Code, Calculator, etc. — loaded lazily) or click **`Other app...`**. Bare domains like `youtube.com` automatically become `https://youtube.com`.
-  - **Zones:** large live Touchpad Map with simple Left, Top, Right, Bottom, Corner width, and Corner height percentage boxes.
-  - **Advanced:** all power-user options tucked cleanly away — Input Mode, Global Pause Key, Brightness backend & Hz rates, DXVA2 probe, fullscreen pause, auto fallback, Deadzone/Tap/Gap/Drift/Debounce/Palm rejection, ignored apps, extra link types, Diagnostics, Config file/folder, **Reset All**, **Quit**, and **Uninstall...**.
+- Open the **smooth dark-obsidian 7-page native Win32 EdgeTap App Window** (`940×660` minimum, warm amber-gold accents, **Minimize / Maximize / Restore / resize** + Win11 Snap Layouts, Per-Monitor DPI V2, offscreen double-buffering, 60 fps sliding sidebar indicator with `0%` idle CPU, animated-style pill toggles, segmented selectors, rounded cards, and instant auto-save):
+  - **General:** live `EdgeTap active` & `Pause` toggles, **Trigger key** segmented pill (`Alt` / `Ctrl` / `Shift` / `Off`), **Windows slider bar** toggle, **Start with Windows**, **Turn on at launch**, **Step aside for games** (fullscreen auto-pause), and **Show tray tips**.
+  - **Sliders:** Volume (Right edge) & Brightness (Left edge) cards with edge/direction segmented pills, Flip toggles, Speed/Min/Max %, plus **Other edges** (**Bottom edge: Video Seek** for YouTube/VLC by default, plus optional Left/Top edges).
+  - **Corners:** aligned dark list of all 8 corner tap shortcuts with friendly labels (`Open: Spotify`, `Open: Brave`, etc.). **`Pick an app:`** enumerates **all** Start Menu & Microsoft Store/MSIX apps via `shell:AppsFolder` lazily, plus **`Other app...`**. Bare domains like `youtube.com` automatically become `https://youtube.com`.
+  - **Zones:** large glowing live Touchpad Map preview with Left, Top, Right, Bottom, Corner W, and Corner H percentage boxes.
+  - **Advanced:** Input Mode, Global Pause Key, Brightness backend & Hz rates, DXVA2 probe, auto fallback, Deadzone/Tap/Gap/Drift/Debounce/Palm rejection, ignored apps, extra link types, Diagnostics, Config file, Folder, and **Reset all**.
+  - **Privacy:** plain-English **What stays here** & **What goes online** disclosure, **`Keep local error logs`** toggle (`app.enable_logging`), **`Open folder`**, and **`Open report`**.
+  - **About:** live **GitHub Releases update checker & SHA-256 verified installer** (`Look again` / `Update now` / `Install now`), **`Look for new versions`** toggle (`app.check_updates`), MIT license notice, **GitHub releases**, **Quit**, and **Uninstall EdgeTap**.
 - Edit `%LOCALAPPDATA%\EdgeTap\config.toml` directly
 - **Run Diagnostics** (exports privacy-safe report markdown)
 - Toggle **Start with Windows** (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap`, opt-in only)
@@ -52,7 +55,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Upgrades stop any running `edgetap.exe` silently and preserve `%LOCALAPPDATA%\EdgeTap\config.toml`.
 5. To uninstall (from **Advanced > Uninstall...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.16.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
+A portable ZIP (`edgetap-0.17.0-x86_64-pc-windows-msvc.zip`) and `.sha256` files are published on the GitHub Release page alongside `EdgeTap-Setup.exe` (locally, `dist\` keeps only `EdgeTap-Setup.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 
