@@ -17,13 +17,13 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_NORMAL, FW_SEMIBOLD, FillRect,
-    HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, PS_SOLID, Polyline, RDW_ALLCHILDREN,
-    RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, RoundRect, SRCCOPY, ScreenToClient, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection,
+    CreateFontW, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject,
+    DrawTextW, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY,
+    FW_NORMAL, FW_SEMIBOLD, FillRect, GdiFlush, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
+    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SRCCOPY,
+    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -1627,19 +1627,233 @@ fn switch_page_unlocked(new_page: usize) {
     }
 }
 
-// ===== Smooth GDI Drawing Primitives =====
-fn fill_round_rect(hdc: HDC, rc: RECT, r: i32, fill: COLORREF, border: COLORREF, pen_w: i32) {
-    unsafe {
-        let br = CreateSolidBrush(fill);
-        let pn = CreatePen(PS_SOLID, pen_w.max(1), border);
-        let ob = SelectObject(hdc, HGDIOBJ(br.0));
-        let op = SelectObject(hdc, HGDIOBJ(pn.0));
-        let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, r, r);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        let _ = DeleteObject(HGDIOBJ(br.0));
-        let _ = DeleteObject(HGDIOBJ(pn.0));
+// ===== Analytic Sub-Pixel Anti-Aliased SDF Drawing Primitives =====
+// Renders silky-smooth curves directly into the WM_PAINT 32-bit DIBSection backbuffer
+// with gamma-correct linear blending — zero extra DLLs, zero WebView/Bootstrap bloat.
+#[derive(Clone, Copy)]
+struct ActiveDib {
+    ptr: *mut u32,
+    w: i32,
+    h: i32,
+}
+
+thread_local! {
+    static ACTIVE_DIB: std::cell::Cell<Option<ActiveDib>> = const { std::cell::Cell::new(None) };
+}
+
+struct DibScope;
+impl Drop for DibScope {
+    fn drop(&mut self) {
+        ACTIVE_DIB.set(None);
     }
+}
+
+#[inline]
+fn cr_rgb_lin(c: COLORREF) -> (f32, f32, f32) {
+    let r = (c.0 & 0xFF) as f32 * (1.0 / 255.0);
+    let g = ((c.0 >> 8) & 0xFF) as f32 * (1.0 / 255.0);
+    let b = ((c.0 >> 16) & 0xFF) as f32 * (1.0 / 255.0);
+    (r * r, g * g, b * b)
+}
+
+#[inline]
+fn blend_px(dst: u32, src_lin: (f32, f32, f32), cov: f32) -> u32 {
+    if cov <= 0.002 {
+        return dst;
+    }
+    if cov >= 0.998 {
+        let r = (src_lin.0.sqrt() * 255.0 + 0.5) as u32;
+        let g = (src_lin.1.sqrt() * 255.0 + 0.5) as u32;
+        let b = (src_lin.2.sqrt() * 255.0 + 0.5) as u32;
+        return (r.min(255) << 16) | (g.min(255) << 8) | b.min(255);
+    }
+    let dr = ((dst >> 16) & 0xFF) as f32 * (1.0 / 255.0);
+    let dg = ((dst >> 8) & 0xFF) as f32 * (1.0 / 255.0);
+    let db = (dst & 0xFF) as f32 * (1.0 / 255.0);
+    let inv = 1.0 - cov;
+    let r = ((dr * dr * inv + src_lin.0 * cov).sqrt() * 255.0 + 0.5) as u32;
+    let g = ((dg * dg * inv + src_lin.1 * cov).sqrt() * 255.0 + 0.5) as u32;
+    let b = ((db * db * inv + src_lin.2 * cov).sqrt() * 255.0 + 0.5) as u32;
+    (r.min(255) << 16) | (g.min(255) << 8) | b.min(255)
+}
+
+#[inline]
+fn with_dib<F: FnOnce(&mut [u32], i32, i32)>(f: F) -> bool {
+    let Some(d) = ACTIVE_DIB.get() else {
+        return false;
+    };
+    if d.ptr.is_null() || d.w <= 0 || d.h <= 0 {
+        return false;
+    }
+    let _ = unsafe { GdiFlush() };
+    let len = (d.w as usize).saturating_mul(d.h as usize);
+    let pixels = unsafe { std::slice::from_raw_parts_mut(d.ptr, len) };
+    f(pixels, d.w, d.h);
+    true
+}
+
+#[inline]
+fn sdf_round_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hw - r);
+    let qy = (py - cy).abs() - (hh - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+fn fill_round_rect(_hdc: HDC, rc: RECT, r_diam: i32, fill: COLORREF, border: COLORREF, pen_w: i32) {
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return;
+    }
+    let x0 = rc.left as f32;
+    let y0 = rc.top as f32;
+    let x1 = rc.right as f32;
+    let y1 = rc.bottom as f32;
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hw = (x1 - x0) * 0.5;
+    let hh = (y1 - y0) * 0.5;
+    let r = (r_diam as f32 * 0.5).clamp(0.0, hw.min(hh));
+    let has_border = border != fill && pen_w > 0;
+    let bw = if has_border { pen_w as f32 } else { 0.0 };
+    let fill_lin = cr_rgb_lin(fill);
+    let border_lin = cr_rgb_lin(border);
+
+    with_dib(|pixels, w, h| {
+        let min_x = (rc.left - 1).max(0);
+        let max_x = (rc.right + 1).min(w);
+        let min_y = (rc.top - 1).max(0);
+        let max_y = (rc.bottom + 1).min(h);
+        for iy in min_y..max_y {
+            let py = iy as f32 + 0.5;
+            let row = iy as usize * w as usize;
+            for ix in min_x..max_x {
+                let px = ix as f32 + 0.5;
+                let dist = sdf_round_box(px, py, cx, cy, hw, hh, r);
+                let outer = (0.5 - dist).clamp(0.0, 1.0);
+                if outer <= 0.002 {
+                    continue;
+                }
+                let idx = row + ix as usize;
+                let dst = pixels[idx];
+                if has_border {
+                    let inner = (0.5 - (dist + bw)).clamp(0.0, 1.0);
+                    let p = blend_px(dst, border_lin, outer);
+                    pixels[idx] = blend_px(p, fill_lin, inner);
+                } else {
+                    pixels[idx] = blend_px(dst, fill_lin, outer);
+                }
+            }
+        }
+    });
+}
+
+fn fill_circle_aa(cx: f32, cy: f32, r: f32, fill: COLORREF) {
+    let fill_lin = cr_rgb_lin(fill);
+    with_dib(|pixels, w, h| {
+        let min_x = (cx - r - 1.5).floor().max(0.0) as i32;
+        let max_x = (cx + r + 1.5).ceil().min(w as f32) as i32;
+        let min_y = (cy - r - 1.5).floor().max(0.0) as i32;
+        let max_y = (cy + r + 1.5).ceil().min(h as f32) as i32;
+        for iy in min_y..max_y {
+            let py = iy as f32 + 0.5;
+            let dy = py - cy;
+            let row = iy as usize * w as usize;
+            for ix in min_x..max_x {
+                let px = ix as f32 + 0.5;
+                let dist = (px - cx).hypot(dy) - r;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let idx = row + ix as usize;
+                    pixels[idx] = blend_px(pixels[idx], fill_lin, cov);
+                }
+            }
+        }
+    });
+}
+
+fn stroke_circle_aa(cx: f32, cy: f32, r: f32, stroke_w: f32, col: COLORREF) {
+    let lin = cr_rgb_lin(col);
+    let hw = stroke_w * 0.5;
+    with_dib(|pixels, w, h| {
+        let min_x = (cx - r - hw - 1.5).floor().max(0.0) as i32;
+        let max_x = (cx + r + hw + 1.5).ceil().min(w as f32) as i32;
+        let min_y = (cy - r - hw - 1.5).floor().max(0.0) as i32;
+        let max_y = (cy + r + hw + 1.5).ceil().min(h as f32) as i32;
+        for iy in min_y..max_y {
+            let py = iy as f32 + 0.5;
+            let dy = py - cy;
+            let row = iy as usize * w as usize;
+            for ix in min_x..max_x {
+                let px = ix as f32 + 0.5;
+                let dist = ((px - cx).hypot(dy) - r).abs() - hw;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let idx = row + ix as usize;
+                    pixels[idx] = blend_px(pixels[idx], lin, cov);
+                }
+            }
+        }
+    });
+}
+
+fn stroke_line_aa(x0: f32, y0: f32, x1: f32, y1: f32, stroke_w: f32, col: COLORREF) {
+    let lin = cr_rgb_lin(col);
+    let hw = stroke_w * 0.5;
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let vlen2 = vx * vx + vy * vy;
+    with_dib(|pixels, w, h| {
+        let min_x = (x0.min(x1) - hw - 1.5).floor().max(0.0) as i32;
+        let max_x = (x0.max(x1) + hw + 1.5).ceil().min(w as f32) as i32;
+        let min_y = (y0.min(y1) - hw - 1.5).floor().max(0.0) as i32;
+        let max_y = (y0.max(y1) + hw + 1.5).ceil().min(h as f32) as i32;
+        for iy in min_y..max_y {
+            let py = iy as f32 + 0.5;
+            let row = iy as usize * w as usize;
+            for ix in min_x..max_x {
+                let px = ix as f32 + 0.5;
+                let t = if vlen2 > 1e-6 {
+                    (((px - x0) * vx + (py - y0) * vy) / vlen2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let dist = (px - (x0 + t * vx)).hypot(py - (y0 + t * vy)) - hw;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let idx = row + ix as usize;
+                    pixels[idx] = blend_px(pixels[idx], lin, cov);
+                }
+            }
+        }
+    });
+}
+
+fn stroke_round_rect_aa(x0: f32, y0: f32, x1: f32, y1: f32, r: f32, stroke_w: f32, col: COLORREF) {
+    let lin = cr_rgb_lin(col);
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hw = (x1 - x0) * 0.5;
+    let hh = (y1 - y0) * 0.5;
+    let rad = r.clamp(0.0, hw.min(hh));
+    let sw = stroke_w * 0.5;
+    with_dib(|pixels, w, h| {
+        let min_x = (x0 - sw - 1.5).floor().max(0.0) as i32;
+        let max_x = (x1 + sw + 1.5).ceil().min(w as f32) as i32;
+        let min_y = (y0 - sw - 1.5).floor().max(0.0) as i32;
+        let max_y = (y1 + sw + 1.5).ceil().min(h as f32) as i32;
+        for iy in min_y..max_y {
+            let py = iy as f32 + 0.5;
+            let row = iy as usize * w as usize;
+            for ix in min_x..max_x {
+                let px = ix as f32 + 0.5;
+                let dist = sdf_round_box(px, py, cx, cy, hw, hh, rad).abs() - sw;
+                let cov = (0.5 - dist).clamp(0.0, 1.0);
+                if cov > 0.002 {
+                    let idx = row + ix as usize;
+                    pixels[idx] = blend_px(pixels[idx], lin, cov);
+                }
+            }
+        }
+    });
 }
 
 fn draw_text(hdc: HDC, text: &str, mut rc: RECT, font: HFONT, col: COLORREF, flags: u32) {
@@ -1658,208 +1872,115 @@ fn draw_text(hdc: HDC, text: &str, mut rc: RECT, font: HFONT, col: COLORREF, fla
     }
 }
 
-fn draw_nav_icon(hdc: HDC, idx: usize, x: i32, y: i32, d: u32, col: COLORREF) {
-    let s = |v: i32| scale_dpi(v, d);
-    unsafe {
-        let pn = CreatePen(PS_SOLID, s(1).max(1), col);
-        let br = CreateSolidBrush(COL_BG_SIDEBAR);
-        let op = SelectObject(hdc, HGDIOBJ(pn.0));
-        let ob = SelectObject(hdc, HGDIOBJ(br.0));
-        match idx {
-            // General (gear)
-            0 => {
-                let _ = Ellipse(hdc, x + s(2), y + s(2), x + s(13), y + s(13));
-                let _ = Ellipse(hdc, x + s(5), y + s(5), x + s(10), y + s(10));
-            }
-            // Sliders (3 horizontal bars + knobs)
-            1 => {
-                for (ry, kx) in [(3, 5), (7, 10), (11, 6)] {
-                    let ln = [
-                        POINT {
-                            x: x + s(1),
-                            y: y + s(ry),
-                        },
-                        POINT {
-                            x: x + s(14),
-                            y: y + s(ry),
-                        },
-                    ];
-                    let _ = Polyline(hdc, &ln);
-                    let _ = Ellipse(
-                        hdc,
-                        x + s(kx - 2),
-                        y + s(ry - 2),
-                        x + s(kx + 2),
-                        y + s(ry + 2),
-                    );
-                }
-            }
-            // Corners (4 crisp L-brackets)
-            2 => {
-                for pts in [
-                    [
-                        POINT {
-                            x: x + s(1),
-                            y: y + s(5),
-                        },
-                        POINT {
-                            x: x + s(1),
-                            y: y + s(2),
-                        },
-                        POINT {
-                            x: x + s(5),
-                            y: y + s(2),
-                        },
-                    ],
-                    [
-                        POINT {
-                            x: x + s(10),
-                            y: y + s(2),
-                        },
-                        POINT {
-                            x: x + s(14),
-                            y: y + s(2),
-                        },
-                        POINT {
-                            x: x + s(14),
-                            y: y + s(5),
-                        },
-                    ],
-                    [
-                        POINT {
-                            x: x + s(1),
-                            y: y + s(10),
-                        },
-                        POINT {
-                            x: x + s(1),
-                            y: y + s(13),
-                        },
-                        POINT {
-                            x: x + s(5),
-                            y: y + s(13),
-                        },
-                    ],
-                    [
-                        POINT {
-                            x: x + s(10),
-                            y: y + s(13),
-                        },
-                        POINT {
-                            x: x + s(14),
-                            y: y + s(13),
-                        },
-                        POINT {
-                            x: x + s(14),
-                            y: y + s(10),
-                        },
-                    ],
-                ] {
-                    let _ = Polyline(hdc, &pts);
-                }
-            }
-            // Zones (touchpad outline)
-            3 => {
-                let _ = RoundRect(hdc, x + s(1), y + s(2), x + s(14), y + s(13), s(3), s(3));
-                let ln = [
-                    POINT {
-                        x: x + s(4),
-                        y: y + s(10),
-                    },
-                    POINT {
-                        x: x + s(11),
-                        y: y + s(10),
-                    },
-                ];
-                let _ = Polyline(hdc, &ln);
-            }
-            // Advanced (vertical tune bars)
-            4 => {
-                for (lx, ky) in [(3, 5), (8, 10), (12, 6)] {
-                    let ln = [
-                        POINT {
-                            x: x + s(lx),
-                            y: y + s(2),
-                        },
-                        POINT {
-                            x: x + s(lx),
-                            y: y + s(13),
-                        },
-                    ];
-                    let _ = Polyline(hdc, &ln);
-                    let _ = Ellipse(
-                        hdc,
-                        x + s(lx - 2),
-                        y + s(ky - 2),
-                        x + s(lx + 2),
-                        y + s(ky + 2),
-                    );
-                }
-            }
-            // Privacy (shield)
-            5 => {
-                let pts = [
-                    POINT {
-                        x: x + s(7),
-                        y: y + s(1),
-                    },
-                    POINT {
-                        x: x + s(13),
-                        y: y + s(3),
-                    },
-                    POINT {
-                        x: x + s(12),
-                        y: y + s(9),
-                    },
-                    POINT {
-                        x: x + s(7),
-                        y: y + s(14),
-                    },
-                    POINT {
-                        x: x + s(2),
-                        y: y + s(9),
-                    },
-                    POINT {
-                        x: x + s(1),
-                        y: y + s(3),
-                    },
-                    POINT {
-                        x: x + s(7),
-                        y: y + s(1),
-                    },
-                ];
-                let _ = Polyline(hdc, &pts);
-            }
-            // About (circle with i)
-            _ => {
-                let _ = Ellipse(hdc, x + s(1), y + s(1), x + s(14), y + s(14));
-                let dot = [
-                    POINT {
-                        x: x + s(7),
-                        y: y + s(4),
-                    },
-                    POINT {
-                        x: x + s(7),
-                        y: y + s(5),
-                    },
-                ];
-                let stem = [
-                    POINT {
-                        x: x + s(7),
-                        y: y + s(7),
-                    },
-                    POINT {
-                        x: x + s(7),
-                        y: y + s(11),
-                    },
-                ];
-                let _ = Polyline(hdc, &dot);
-                let _ = Polyline(hdc, &stem);
+fn draw_nav_icon(_hdc: HDC, idx: usize, x: i32, y: i32, d: u32, col: COLORREF) {
+    let f = |v: f32| v * (d as f32 / 96.0);
+    let ox = x as f32;
+    let oy = y as f32;
+    let sw = f(1.35).max(1.2);
+    match idx {
+        // General (gear)
+        0 => {
+            stroke_circle_aa(ox + f(7.5), oy + f(7.5), f(4.6), sw, col);
+            stroke_circle_aa(ox + f(7.5), oy + f(7.5), f(1.9), sw, col);
+            for deg in 0..8 {
+                let ang = deg as f32 * std::f32::consts::FRAC_PI_4;
+                let (sn, cs) = ang.sin_cos();
+                stroke_line_aa(
+                    ox + f(7.5) + cs * f(4.6),
+                    oy + f(7.5) + sn * f(4.6),
+                    ox + f(7.5) + cs * f(6.4),
+                    oy + f(7.5) + sn * f(6.4),
+                    sw,
+                    col,
+                );
             }
         }
-        SelectObject(hdc, op);
-        SelectObject(hdc, ob);
-        let _ = DeleteObject(HGDIOBJ(pn.0));
-        let _ = DeleteObject(HGDIOBJ(br.0));
+        // Sliders (3 horizontal bars + knobs)
+        1 => {
+            for (ry, kx) in [(3.0, 5.2), (7.5, 10.2), (12.0, 6.4)] {
+                stroke_line_aa(ox + f(1.0), oy + f(ry), ox + f(14.0), oy + f(ry), sw, col);
+                fill_circle_aa(ox + f(kx), oy + f(ry), f(2.2), COL_BG_SIDEBAR);
+                stroke_circle_aa(ox + f(kx), oy + f(ry), f(1.9), sw, col);
+            }
+        }
+        // Corners (4 crisp L-brackets)
+        2 => {
+            for seg in [
+                (1.2, 5.0, 1.2, 2.0),
+                (1.2, 2.0, 4.8, 2.0),
+                (10.2, 2.0, 13.8, 2.0),
+                (13.8, 2.0, 13.8, 5.0),
+                (1.2, 10.0, 1.2, 13.0),
+                (1.2, 13.0, 4.8, 13.0),
+                (10.2, 13.0, 13.8, 13.0),
+                (13.8, 13.0, 13.8, 10.0),
+            ] {
+                stroke_line_aa(
+                    ox + f(seg.0),
+                    oy + f(seg.1),
+                    ox + f(seg.2),
+                    oy + f(seg.3),
+                    sw,
+                    col,
+                );
+            }
+        }
+        // Zones (touchpad outline)
+        3 => {
+            stroke_round_rect_aa(
+                ox + f(1.2),
+                oy + f(2.2),
+                ox + f(13.8),
+                oy + f(12.8),
+                f(2.2),
+                sw,
+                col,
+            );
+            stroke_line_aa(
+                ox + f(4.0),
+                oy + f(10.0),
+                ox + f(11.0),
+                oy + f(10.0),
+                sw,
+                col,
+            );
+        }
+        // Advanced (vertical tune bars)
+        4 => {
+            for (lx, ky) in [(3.0, 5.0), (7.5, 10.0), (12.0, 6.2)] {
+                stroke_line_aa(ox + f(lx), oy + f(1.8), ox + f(lx), oy + f(13.2), sw, col);
+                fill_circle_aa(ox + f(lx), oy + f(ky), f(2.2), COL_BG_SIDEBAR);
+                stroke_circle_aa(ox + f(lx), oy + f(ky), f(1.9), sw, col);
+            }
+        }
+        // Privacy (shield)
+        5 => {
+            let pts = [
+                (7.5, 1.2),
+                (13.2, 3.3),
+                (12.3, 8.8),
+                (7.5, 13.8),
+                (2.7, 8.8),
+                (1.8, 3.3),
+                (7.5, 1.2),
+            ];
+            for w in pts.windows(2) {
+                stroke_line_aa(
+                    ox + f(w[0].0),
+                    oy + f(w[0].1),
+                    ox + f(w[1].0),
+                    oy + f(w[1].1),
+                    sw,
+                    col,
+                );
+            }
+        }
+        // About (circle with i)
+        _ => {
+            stroke_circle_aa(ox + f(7.5), oy + f(7.5), f(6.1), sw, col);
+            fill_circle_aa(ox + f(7.5), oy + f(4.4), f(0.95), col);
+            stroke_line_aa(ox + f(7.5), oy + f(7.0), ox + f(7.5), oy + f(10.8), sw, col);
+        }
     }
 }
 
@@ -1872,33 +1993,25 @@ fn draw_toggle(hdc: HDC, d: u32, rx: i32, cy: i32, on: bool, hovered: bool) -> R
         right: rx,
         bottom: cy + h / 2,
     };
-    let track = if on {
-        if hovered { COL_AMBER_HOVER } else { COL_AMBER }
+    let (track, border) = if on {
+        let t = if hovered { COL_AMBER_HOVER } else { COL_AMBER };
+        (t, t)
     } else if hovered {
-        COLORREF(0x0050_565A)
+        (COLORREF(0x0052_585C), COLORREF(0x0066_6C72))
     } else {
-        COL_TOGGLE_OFF
+        (COL_TOGGLE_OFF, COLORREF(0x004F_555A))
     };
-    fill_round_rect(hdc, rc, h, track, track, 1);
-    let pad = scale_dpi(3, d);
-    let kd = h - pad * 2;
-    let kx = if on {
-        rc.right - pad - kd
+    fill_round_rect(hdc, rc, h, track, border, 1);
+    let fcy = (rc.top + rc.bottom) as f32 * 0.5;
+    let track_r = (rc.bottom - rc.top) as f32 * 0.5;
+    let knob_r = track_r - (3.0 * d as f32 / 96.0);
+    let kcx = if on {
+        rc.right as f32 - track_r
     } else {
-        rc.left + pad
+        rc.left as f32 + track_r
     };
     let knob = if on { COL_KNOB_DARK } else { COL_KNOB_LIGHT };
-    unsafe {
-        let br = CreateSolidBrush(knob);
-        let pn = CreatePen(PS_SOLID, 1, knob);
-        let ob = SelectObject(hdc, HGDIOBJ(br.0));
-        let op = SelectObject(hdc, HGDIOBJ(pn.0));
-        let _ = Ellipse(hdc, kx, rc.top + pad, kx + kd, rc.top + pad + kd);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        let _ = DeleteObject(HGDIOBJ(br.0));
-        let _ = DeleteObject(HGDIOBJ(pn.0));
-    }
+    fill_circle_aa(kcx, fcy, knob_r, knob);
     rc
 }
 
@@ -2180,7 +2293,6 @@ fn draw_slider(
         DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
 
-    let kn_r = if hovered { s(8) } else { s(7) };
     let tl = rc.left + s(7);
     let tr = rc.right - s(7);
     let tcy = rc.top + s(29);
@@ -2210,34 +2322,30 @@ fn draw_slider(
             1,
         );
     }
-    unsafe {
-        if dragging {
-            let halo_p = CreatePen(PS_SOLID, s(2).max(1), COL_AMBER);
-            let halo_b = CreateSolidBrush(COL_BG_MAIN);
-            let op = SelectObject(hdc, HGDIOBJ(halo_p.0));
-            let ob = SelectObject(hdc, HGDIOBJ(halo_b.0));
-            let _ = Ellipse(
-                hdc,
-                tx - kn_r - s(2),
-                tcy - kn_r - s(2),
-                tx + kn_r + s(2),
-                tcy + kn_r + s(2),
-            );
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            let _ = DeleteObject(HGDIOBJ(halo_b.0));
-            let _ = DeleteObject(HGDIOBJ(halo_p.0));
-        }
-        let kp = CreatePen(PS_SOLID, 1, COL_KNOB_DARK);
-        let kb = CreateSolidBrush(COL_KNOB_LIGHT);
-        let op = SelectObject(hdc, HGDIOBJ(kp.0));
-        let ob = SelectObject(hdc, HGDIOBJ(kb.0));
-        let _ = Ellipse(hdc, tx - kn_r, tcy - kn_r, tx + kn_r, tcy + kn_r);
-        SelectObject(hdc, ob);
-        SelectObject(hdc, op);
-        let _ = DeleteObject(HGDIOBJ(kb.0));
-        let _ = DeleteObject(HGDIOBJ(kp.0));
+    let kn_r = if hovered {
+        7.5 * d as f32 / 96.0
+    } else {
+        6.5 * d as f32 / 96.0
+    };
+    let ftx = tx as f32;
+    let ftcy = tcy as f32;
+    if dragging {
+        stroke_circle_aa(
+            ftx,
+            ftcy,
+            kn_r + (2.0 * d as f32 / 96.0),
+            (2.0 * d as f32 / 96.0).max(1.5),
+            COL_AMBER,
+        );
     }
+    fill_circle_aa(ftx, ftcy, kn_r, COL_KNOB_LIGHT);
+    stroke_circle_aa(
+        ftx,
+        ftcy,
+        kn_r,
+        (1.0 * d as f32 / 96.0).max(1.0),
+        COL_KNOB_DARK,
+    );
 
     let hit_rc = RECT {
         left: tl - s(8),
@@ -4380,9 +4488,33 @@ unsafe extern "system" fn app_wnd_proc(
             let w = (client.right - client.left).max(1);
             let h = (client.bottom - client.top).max(1);
             let mem_dc = unsafe { CreateCompatibleDC(Some(hdc)) };
-            let mem_bmp = unsafe { CreateCompatibleBitmap(hdc, w, h) };
-            if !mem_dc.is_invalid() && !mem_bmp.is_invalid() {
-                let old_bmp = unsafe { SelectObject(mem_dc, HGDIOBJ(mem_bmp.0)) };
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let mem_bmp =
+                unsafe { CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+            if !mem_dc.is_invalid()
+                && let Ok(bmp) = mem_bmp
+                && !bmp.is_invalid()
+                && !bits.is_null()
+            {
+                let old_bmp = unsafe { SelectObject(mem_dc, HGDIOBJ(bmp.0)) };
+                ACTIVE_DIB.set(Some(ActiveDib {
+                    ptr: bits as *mut u32,
+                    w,
+                    h,
+                }));
+                let _dib_guard = DibScope;
                 APP_UI.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(ui) = g.as_mut() {
@@ -4390,10 +4522,16 @@ unsafe extern "system" fn app_wnd_proc(
                         }
                     }
                 });
+                drop(_dib_guard);
+                let _ = unsafe { GdiFlush() };
                 let _ = unsafe { BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY) };
                 unsafe {
                     SelectObject(mem_dc, old_bmp);
-                    let _ = DeleteObject(HGDIOBJ(mem_bmp.0));
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                    let _ = DeleteDC(mem_dc);
+                }
+            } else if !mem_dc.is_invalid() {
+                unsafe {
                     let _ = DeleteDC(mem_dc);
                 }
             }

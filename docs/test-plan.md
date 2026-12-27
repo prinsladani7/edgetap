@@ -30,10 +30,9 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated & live checks run (`v0.18.0`):
+Additional automated & live checks run (`v0.19.0`):
 - `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`41/41`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`DisplayVersion=0.18.0`, user `config.toml` SHA-256 unchanged): **PASS**
-- Live 144-DPI slider interaction & persistence checks (dragging `Left edge` live-expanded the touchpad preview to `26%` and saved `left_edge_ratio = 0.26`; clicking `Volume Speed` midpoint saved `206.0`; clicking `Deadzone` midpoint saved `0.105`): **PASS**
-- 144-DPI visual inspection of `Sliders`, `Zones` (idle + live dragging halo), and `Advanced` confirming all 20 numeric boxes replaced with warm-amber sliders, clean `row_titles` descenders, zero clipping or overlap: **PASS**
-- Idle footprint (`v0.18.0`, detached `PID 17680`): `0.30 MB` WS (trimmed), `1.91 MB` private bytes: **PASS**
-- Human subjective feel check of dragging sliders with a physical mouse/touchpad and physical finger gestures: **NOT VERIFIED** (requires interactive user desktop testing).
+- Live `D:\dm3\EdgeTap` upgrade (`DisplayVersion=0.19.0`, user `config.toml` SHA-256 unchanged): **PASS**
+- 144-DPI visual inspection + 2× zoomed before/after toggle crop (`toggle_before_2x.png` vs `toggle_after_2x.png`, `General`, `Sliders`, `Zones` dragging halo, `Advanced`) confirming smooth gamma-correct SDF anti-aliasing on all toggles, slider knobs, pill buttons, segmented controls, cards, zones, and vector sidebar icons: **PASS**
+- Idle footprint (`v0.19.0`, detached `PID 13084`, 5s sample): `0.30 MB` WS (trimmed), `1.89 MB` private bytes, `0.0 ms` CPU delta (`0.00%`): **PASS**
+- Physical mouse/touchpad drag feel & physical finger gestures: **NOT VERIFIED** (requires interactive user desktop testing).

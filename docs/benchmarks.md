@@ -1,18 +1,18 @@
-# EdgeTap Measured Performance Benchmarks (`v0.18.0`)
+# EdgeTap Measured Performance Benchmarks (`v0.19.0`)
 
 All numbers below were measured directly on **Dell Inc. Latitude 5420**, **Windows 11 Pro Build `26320` (x64)**, release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, **no UPX packing**), non-elevated.
 
-## Release Binary & Installer Sizes (`v0.18.0`)
+## Release Binary & Installer Sizes (`v0.19.0`)
 
 | Artifact | Size (bytes) | Size (KB / MB) | Notes |
 |---|---:|---:|---|
-| `edgetap.exe` | `1,453,056` | `1,419.0 KB` (`1.386 MB`) | 7-page Smooth dark-obsidian + warm-amber Win11 UI, 20 custom warm-amber slider bars replacing all numeric boxes, owner-drawn Corners table, Privacy logging toggle, native `winhttp.dll` + `bcrypt.dll` GitHub updater |
+| `edgetap.exe` | `1,462,784` | `1,428.5 KB` (`1.395 MB`) | Analytic sub-pixel SDF anti-aliasing renderer (zero extra DLLs, no WebView/Bootstrap bloat) across all toggles, sliders, pills, cards, zones, and sidebar vector icons |
 | `ptp_probe.exe` | `335,872` | `328.0 KB` (`0.320 MB`) | Precision Touchpad feasibility probe (`16/32/48` icons + manifest + `VERSIONINFO`) |
 | `Setup.exe` / `Uninstall.exe` | `422,912` | `413.0 KB` (`0.403 MB`) | Full-reset automatic uninstaller (default deletes settings, logs, backups, shortcuts, registry & app files) |
-| `EdgeTap-Setup.exe` | `2,257,133` | `2.15 MB` | Standalone single-file installer (only file in `dist\` root; SHA-256 `7ddff6f9634aae70848ad74d484ec2d3fd94c68620046803caf7737daab6f877`, CRC-32 `0x06e3cc71`) |
-| `edgetap-0.18.0-x86_64-pc-windows-msvc.zip` | `922,012` | `900.4 KB` | Portable archive (SHA-256 `ccafe48993abd03e48c2395384a2a2a3092ce0a15141c7aad42bd91e3bd935b4`) |
+| `EdgeTap-Setup.exe` | `2,266,263` | `2.16 MB` | Standalone single-file installer (only file in `dist\` root; SHA-256 `84d2106d4f103a2aead4c6d6f2e6077772f03505d7b14d99c23dd6e5052ddc62`, CRC-32 `0xd6be2df0`) |
+| `edgetap-0.19.0-x86_64-pc-windows-msvc.zip` | `925,077` | `903.4 KB` | Portable archive (SHA-256 `3c1dda5e5f7029bf3665ba066f147565134b1c59d67e6ae5857f5d5dc3acb971`) |
 
-Latest live idle check (`v0.18.0`, `D:\dm3\EdgeTap\edgetap.exe --background`): **`0.30 MB` WS (trimmed)**, **`1.91 MB` private bytes**.
+Latest live idle check (`v0.19.0`, `D:\dm3\EdgeTap\edgetap.exe --background`, 5s sample): **`0.30 MB` WS (trimmed)**, **`1.89 MB` private bytes**, **`0.0 ms` CPU delta (`0.00%`)**.
 
 ## Idle Resource Usage: `v0.3.0` → `v0.7.0`
 
