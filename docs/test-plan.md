@@ -30,9 +30,8 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated & live checks run (`v0.20.0`):
+Additional automated & live checks run (`v0.21.0`):
 - `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`41/41`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`DisplayVersion=0.20.0`, user `config.toml` SHA-256 unchanged, `PID 24356`: `0.30 MB` WS trimmed / `1.95 MB` private): **PASS**
-- Live `Reset page` click test on **Zones** (`Reset Zones` confirmation dialog appeared, clicking `Yes` reset `left_edge_ratio` from `0.26` → `0.12` and kept `Spotify` corner shortcut untouched): **PASS**
-- 144-DPI visual inspection (`General`, `Advanced`, `About`, `Zones` before & after reset) confirming crisp SDF anti-aliased `Reset page` pill aligned with page title across pages: **PASS**
-- Interactive confirmation & reset of remaining 6 pages (`General`, `Sliders`, `Corners`, `Advanced`, `Privacy`, `About`) via desktop clicks: **NOT VERIFIED** (logic verified in code; `Zones` verified live end-to-end).
+- Live `D:\dm3\EdgeTap` upgrade via `EdgeTap-Setup.exe --silent --install-dir D:\dm3\EdgeTap` (`DisplayVersion=0.21.0`, user `config.toml` SHA-256 unchanged `FE37119F...1BA`, installed `edgetap.exe` SHA-256 matched `checksums.txt`, `PID 11924`: `0.30 MB` WS trimmed / `1.95 MB` private / `0.0 ms` CPU over 5s / `7` threads / `163` handles): **PASS**
+- 144-DPI visual inspection — normal (`940×660` logical: all 7 pages + mid-animation blue segment pill capture) and wide (`1820×1020` physical at `x=40, y=0`: `Sliders`, `Corners`, `Zones`, `Advanced`) confirming true black + electric-blue palette, responsive `LayoutRule` resizing, zero clipping, concentric corners, and edge-to-edge alignment: **PASS**
+- Interactive feel of live 60 fps animations, mouse drag-resizing the window edge, and physical multi-finger touchpad gestures: **NOT VERIFIED** (requires hands-on desktop/hardware testing).

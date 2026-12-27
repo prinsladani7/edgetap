@@ -64,47 +64,48 @@ use crate::config::{
 use crate::events::{Corner, TapCount};
 use crate::updater::{GITHUB_RELEASES_PAGE, UpdateStatus, launch_verified_update};
 
-// Warm Obsidian + Amber-Gold Dark Palette (COLORREF = 0x00BBGGRR)
-const COL_BG_MAIN: COLORREF = COLORREF(0x0012_1517); // #171512 warm obsidian
-const COL_BG_SIDEBAR: COLORREF = COLORREF(0x000C_0E10); // #100E0C deep sidebar
-const COL_DIVIDER: COLORREF = COLORREF(0x0022_272A); // #2A2722 subtle divider
-const COL_CARD_BG: COLORREF = COLORREF(0x001C_2023); // #23201C pill row card
-const COL_CARD_HOVER: COLORREF = COLORREF(0x0022_2629); // #292622 subtle hover card
-const COL_CARD_BORDER: COLORREF = COLORREF(0x0027_2C30); // #302C27 hairline border
-const COL_INPUT_BG: COLORREF = COLORREF(0x0026_2B2E); // #2E2B26 dark input box
-const COL_AMBER: COLORREF = COLORREF(0x0064_B2E2); // #E2B264 warm amber-gold accent
-const COL_AMBER_HOVER: COLORREF = COLORREF(0x007A_C2EB); // #EBC27A
-const COL_AMBER_BG: COLORREF = COLORREF(0x0015_1A1E); // #1E1A15 active sidebar pill fill
-const COL_TOGGLE_OFF: COLORREF = COLORREF(0x003E_4447); // #47443E muted OFF track
-const COL_KNOB_LIGHT: COLORREF = COLORREF(0x00DC_E2E5); // #E5E2DC OFF knob
-const COL_KNOB_DARK: COLORREF = COLORREF(0x0012_1619); // #191612 ON knob
-const COL_SEG_BG: COLORREF = COLORREF(0x0016_191C); // #1C1916 segmented tray
-const COL_SEG_ACTIVE: COLORREF = COLORREF(0x0040_464A); // #4A4640 active segment pill
-const COL_BTN_BG: COLORREF = COLORREF(0x002E_3336); // #36332E neutral pill button
-const COL_BTN_HOVER: COLORREF = COLORREF(0x003A_3F43); // #433F3A
-const COL_BTN_BORDER: COLORREF = COLORREF(0x003E_4348); // #48433E
-const COL_DANGER_BG: COLORREF = COLORREF(0x001B_1C2C); // #2C1C1B soft danger card/pill
-const COL_DANGER_HOVER: COLORREF = COLORREF(0x0022_233B); // #3B2322
-const COL_DANGER_BORDER: COLORREF = COLORREF(0x0029_2B5C); // #5C2B29
+// True Black + Electric Blue Dark Palette (COLORREF = 0x00BBGGRR)
+const COL_BG_MAIN: COLORREF = COLORREF(0x000D_0A0A); // #0A0A0D deep OLED black
+const COL_BG_SIDEBAR: COLORREF = COLORREF(0x0007_0505); // #050507 pure black sidebar
+const COL_DIVIDER: COLORREF = COLORREF(0x0024_1C18); // #181C24 crisp hairline divider
+const COL_CARD_BG: COLORREF = COLORREF(0x0019_1311); // #111319 dark elevated card
+const COL_CARD_HOVER: COLORREF = COLORREF(0x0024_1B18); // #181B24 subtle hover card
+const COL_CARD_BORDER: COLORREF = COLORREF(0x0033_2621); // #212633 crisp border
+const COL_INPUT_BG: COLORREF = COLORREF(0x0023_1A16); // #161A23 dark input surface
+const COL_ACCENT: COLORREF = COLORREF(0x00F6_7C2F); // #2F7CF6 electric modern blue
+const COL_ACCENT_HOVER: COLORREF = COLORREF(0x00FA_9655); // #5596FA bright blue hover
+const COL_ACCENT_PRESSED: COLORREF = COLORREF(0x00D4_5F1E); // #1E5FD4 deep blue press
+const COL_ACCENT_BG: COLORREF = COLORREF(0x0030_190B); // #0B1930 subtle blue active pill fill
+const COL_ON_ACCENT: COLORREF = COLORREF(0x00FF_FFFF); // #FFFFFF crisp white on blue
+const COL_TOGGLE_OFF: COLORREF = COLORREF(0x0036_2B26); // #262B36 muted OFF track
+const COL_TOGGLE_OFF_BDR: COLORREF = COLORREF(0x004A_3B34); // #343B4A OFF track border
+const COL_KNOB_LIGHT: COLORREF = COLORREF(0x00F0_E8E2); // #E2E8F0 crisp light knob
+const COL_KNOB_DARK: COLORREF = COLORREF(0x0018_100B); // #0B1018 subtle rim dark
+const COL_SEG_BG: COLORREF = COLORREF(0x0012_0D0B); // #0B0D12 segmented tray
+const COL_BTN_BG: COLORREF = COLORREF(0x0035_2217); // #172235 slate-blue pill button
+const COL_BTN_HOVER: COLORREF = COLORREF(0x004D_301F); // #1F304D blue-tinted hover button
+const COL_BTN_PRESSED: COLORREF = COLORREF(0x0029_1A11); // #111A29 pressed button
+const COL_BTN_BORDER: COLORREF = COLORREF(0x005C_3A27); // #273A5C subtle blue border
+const COL_DANGER_BG: COLORREF = COLORREF(0x0018_132A); // #2A1318 soft crimson card/pill
+const COL_DANGER_HOVER: COLORREF = COLORREF(0x0021_1A3A); // #3A1A21
+const COL_DANGER_BORDER: COLORREF = COLORREF(0x0030_256B); // #6B2530
 const COL_DANGER_TEXT: COLORREF = COLORREF(0x0071_71F8); // #F87171 soft coral
-const COL_TEXT_PRIMARY: COLORREF = COLORREF(0x00EA_F0F3); // #F3F0EA warm white
-const COL_TEXT_SEC: COLORREF = COLORREF(0x0084_8E94); // #948E84 muted warm gray
-const COL_TEXT_MUTED: COLORREF = COLORREF(0x006A_7278); // #78726A subtle label
-const COL_STATUS_OK: COLORREF = COLORREF(0x0081_C784); // #84C781 soft sage green
-const COL_PAD_BG: COLORREF = COLORREF(0x0013_1518); // #181513 dark touchpad surface
+const COL_TEXT_PRIMARY: COLORREF = COLORREF(0x00FC_F5F1); // #F1F5FC crisp cool white
+const COL_TEXT_SEC: COLORREF = COLORREF(0x00B2_9B8E); // #8E9BB2 clean slate gray
+const COL_TEXT_MUTED: COLORREF = COLORREF(0x0080_6B5E); // #5E6B80 subtle label
+const COL_STATUS_OK: COLORREF = COLORREF(0x0081_B910); // #10B981 crisp emerald green
+const COL_PAD_BG: COLORREF = COLORREF(0x000A_0706); // #06070A pure black touchpad
 const COL_VOL_FILL: COLORREF = COLORREF(0x00F8_BD38); // #38BDF8 sky cyan volume
 const COL_BRI_FILL: COLORREF = COLORREF(0x003F_A8F5); // #F5A83F warm amber brightness
 const COL_SCROLL_FILL: COLORREF = COLORREF(0x00F6_5C8B); // #8B5CF6 violet scroll
 const COL_TAB_FILL: COLORREF = COLORREF(0x00F1_6663); // #6366F1 indigo tabs
 const COL_SEEK_FILL: COLORREF = COLORREF(0x006E_5EF4); // #F45E6E rose video seek
 const COL_CORNER_FILL: COLORREF = COLORREF(0x0081_B910); // #10B981 mint corners
-const COL_DISABLED_STRIP: COLORREF = COLORREF(0x0034_393D);
+const COL_DISABLED_STRIP: COLORREF = COLORREF(0x002B_2420);
 
 const WIN_W: i32 = 940;
 const WIN_H: i32 = 660;
 const SB_W: i32 = 226;
-const CONTENT_X: i32 = 258;
-const CONTENT_W: i32 = 650;
 const NAV_Y0: i32 = 76;
 const NAV_H: i32 = 40;
 const NAV_GAP: i32 = 4;
@@ -134,7 +135,7 @@ const LBS_OWNERDRAWFIXED: u32 = 0x0010;
 const LBS_HASSTRINGS: u32 = 0x0040;
 const ODS_SELECTED: u32 = 0x0001;
 const ES_AUTOVSCROLL: u32 = 0x0040;
-const COL_LIST_SEL_BG: COLORREF = COLORREF(0x001B_2B35); // #352B1B warm amber row selection
+const COL_LIST_SEL_BG: COLORREF = COLORREF(0x003B_200E); // #0E203B deep blue row selection
 const SS_NOPREFIX: u32 = 0x0080;
 const CBN_SELCHANGE: usize = 1;
 const LBN_SELCHANGE: usize = 1;
@@ -821,13 +822,102 @@ pub struct UiCallbacks {
 }
 
 #[derive(Clone, Copy)]
+enum LayoutRule {
+    RightEdge {
+        off_r: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
+    Stretch {
+        off_l: i32,
+        off_r: i32,
+        y: i32,
+        h: i32,
+    },
+    SplitLeft {
+        pad: i32,
+        gap: i32,
+        lbl_w: i32,
+        y: i32,
+        h: i32,
+    },
+    SplitRight {
+        pad: i32,
+        gap: i32,
+        lbl_w: i32,
+        y: i32,
+        h: i32,
+    },
+    LeftFixed {
+        off_l: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
+}
+
+#[derive(Clone, Copy)]
 struct LayoutEntry {
     hwnd: HWND,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+    rule: LayoutRule,
 }
+
+fn slider_idx(id: SliderId) -> usize {
+    match id {
+        SliderId::VolSpeed => 0,
+        SliderId::VolMin => 1,
+        SliderId::VolMax => 2,
+        SliderId::BriSpeed => 3,
+        SliderId::BriMin => 4,
+        SliderId::BriMax => 5,
+        SliderId::StepRatio => 6,
+        SliderId::ZoneLeft => 7,
+        SliderId::ZoneTop => 8,
+        SliderId::ZoneRight => 9,
+        SliderId::ZoneBottom => 10,
+        SliderId::ZoneCornerW => 11,
+        SliderId::ZoneCornerH => 12,
+        SliderId::VolHz => 13,
+        SliderId::BriHz => 14,
+        SliderId::Deadzone => 15,
+        SliderId::TapDuration => 16,
+        SliderId::TapInterval => 17,
+        SliderId::TapDrift => 18,
+        SliderId::Debounce => 19,
+    }
+}
+
+fn toggle_slot(id: HitId) -> Option<usize> {
+    match id {
+        HitId::ToggleEnabled => Some(0),
+        HitId::TogglePaused => Some(1),
+        HitId::ToggleSystemOsd => Some(2),
+        HitId::ToggleAutostart => Some(3),
+        HitId::ToggleStartEnabled => Some(4),
+        HitId::ToggleFullscreen => Some(5),
+        HitId::ToggleNotifs => Some(6),
+        HitId::ToggleVolEnabled => Some(7),
+        HitId::ToggleVolInvert => Some(8),
+        HitId::ToggleBriEnabled => Some(9),
+        HitId::ToggleBriInvert => Some(10),
+        HitId::ToggleBottomInvert => Some(11),
+        HitId::ToggleLeftInvert => Some(12),
+        HitId::ToggleTopInvert => Some(13),
+        HitId::ToggleDxva2 => Some(14),
+        HitId::ToggleAutoFallback => Some(15),
+        HitId::ToggleExactCount => Some(16),
+        HitId::ToggleCancelMulti => Some(17),
+        HitId::TogglePalmReject => Some(18),
+        HitId::ToggleLogging => Some(19),
+        HitId::ToggleCheckUpdates => Some(20),
+        _ => None,
+    }
+}
+
+const TOGGLE_COUNT: usize = 21;
+const SEG_COUNT: usize = 5;
+const SLIDER_COUNT: usize = 20;
 
 thread_local! {
     static CREATING_LAYOUT: std::cell::RefCell<Vec<LayoutEntry>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -841,7 +931,12 @@ struct AppUiState {
     callbacks: UiCallbacks,
     active_page: usize,
     nav_anim_y: f32,
+    toggle_anim: [f32; TOGGLE_COUNT],
+    seg_anim: [f32; SEG_COUNT],
+    slider_anim: [f32; SLIDER_COUNT],
+    hover_anim: Vec<(HitId, f32)>,
     hover_hit: Option<HitId>,
+    pressed_hit: Option<HitId>,
     dragging_slider: Option<(SliderId, RECT)>,
     tracking_mouse: bool,
     status_text: String,
@@ -969,20 +1064,24 @@ fn set_status_unlocked(text: &str, tone: u8) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mk(
+fn mk_r(
     parent: HWND,
     dpi: u32,
     cls: &str,
     text: &str,
     style: u32,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
+    rule: LayoutRule,
     id: usize,
     font: HFONT,
     bucket: Option<&mut Vec<HWND>>,
 ) -> HWND {
+    let dummy = RECT {
+        left: 0,
+        top: 0,
+        right: scale_dpi(WIN_W, dpi),
+        bottom: scale_dpi(WIN_H, dpi),
+    };
+    let (x, y, w, h) = resolve_rule(rule, &dummy, dpi);
     let cw = wide(cls);
     let tw = wide(text);
     let hinst = unsafe { GetModuleHandleW(None) }.ok();
@@ -1002,10 +1101,10 @@ fn mk(
             PCWSTR(cw.as_ptr()),
             PCWSTR(tw.as_ptr()),
             WINDOW_STYLE(sf),
-            scale_dpi(x, dpi),
-            scale_dpi(y, dpi),
-            scale_dpi(w, dpi),
-            scale_dpi(h, dpi),
+            x,
+            y,
+            w,
+            h,
             Some(parent),
             Some(HMENU(id as *mut c_void)),
             hinst.map(Into::into),
@@ -1042,16 +1141,64 @@ fn mk(
     }
     CREATING_LAYOUT.with(|c| {
         if let Ok(mut v) = c.try_borrow_mut() {
-            v.push(LayoutEntry { hwnd, x, y, w, h });
+            v.push(LayoutEntry { hwnd, rule });
         }
     });
     hwnd
 }
 
-fn content_offsets(client: &RECT, dpi: u32) -> (i32, i32) {
-    let extra_w = (client.right - scale_dpi(WIN_W, dpi)).max(0);
-    let extra_h = (client.bottom - scale_dpi(WIN_H, dpi)).max(0);
-    (extra_w / 2, (extra_h / 2).min(scale_dpi(36, dpi)))
+fn content_metrics(client: &RECT, dpi: u32) -> (i32, i32, i32) {
+    let s = |v: i32| scale_dpi(v, dpi);
+    let avail_w = (client.right - s(SB_W)).max(s(640));
+    let cw = (avail_w - s(64)).clamp(s(610), s(1060));
+    let cl = s(SB_W) + (avail_w - cw) / 2;
+    let oy = ((client.bottom - s(WIN_H)).max(0) / 2).min(s(36));
+    (cl, cw, oy)
+}
+
+fn resolve_rule(rule: LayoutRule, client: &RECT, dpi: u32) -> (i32, i32, i32, i32) {
+    let s = |v: i32| scale_dpi(v, dpi);
+    let (cl, cw, oy) = content_metrics(client, dpi);
+    match rule {
+        LayoutRule::RightEdge { off_r, y, w, h } => (cl + cw - s(off_r + w), s(y) + oy, s(w), s(h)),
+        LayoutRule::Stretch { off_l, off_r, y, h } => (
+            cl + s(off_l),
+            s(y) + oy,
+            (cw - s(off_l + off_r)).max(s(60)),
+            s(h),
+        ),
+        LayoutRule::SplitLeft {
+            pad,
+            gap,
+            lbl_w,
+            y,
+            h,
+        } => {
+            let half = (cw - s(pad * 2 + gap)) / 2;
+            (
+                cl + s(pad + lbl_w),
+                s(y) + oy,
+                (half - s(lbl_w)).max(s(60)),
+                s(h),
+            )
+        }
+        LayoutRule::SplitRight {
+            pad,
+            gap,
+            lbl_w,
+            y,
+            h,
+        } => {
+            let half = (cw - s(pad * 2 + gap)) / 2;
+            (
+                cl + s(pad) + half + s(gap + lbl_w),
+                s(y) + oy,
+                (half - s(lbl_w)).max(s(60)),
+                s(h),
+            )
+        }
+        LayoutRule::LeftFixed { off_l, y, w, h } => (cl + s(off_l), s(y) + oy, s(w), s(h)),
+    }
 }
 
 fn apply_layout_unlocked(hwnd: HWND) {
@@ -1068,21 +1215,234 @@ fn apply_layout_unlocked(hwnd: HWND) {
     let Some((d, entries)) = snap else {
         return;
     };
-    let (ox, oy) = content_offsets(&client, d);
     for e in entries {
-        let _ = unsafe {
-            SetWindowPos(
-                e.hwnd,
-                None,
-                scale_dpi(e.x, d) + ox,
-                scale_dpi(e.y, d) + oy,
-                scale_dpi(e.w, d),
-                scale_dpi(e.h, d),
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
+        let (x, y, w, h) = resolve_rule(e.rule, &client, d);
+        let _ = unsafe { SetWindowPos(e.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
     }
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+}
+
+fn kick_anim(hwnd: HWND) {
+    unsafe {
+        let _ = SetTimer(Some(hwnd), TIMER_ANIM, 16, None);
+    }
+}
+
+fn hover_amount(ui: &AppUiState, id: HitId) -> f32 {
+    ui.hover_anim
+        .iter()
+        .find(|(h, _)| *h == id)
+        .map(|(_, v)| *v)
+        .unwrap_or(0.0)
+}
+
+fn blend_cr(a: COLORREF, b: COLORREF, t: f32) -> COLORREF {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    let ch = |shift: u32| -> u32 {
+        let va = ((a.0 >> shift) & 0xFF) as f32 / 255.0;
+        let vb = ((b.0 >> shift) & 0xFF) as f32 / 255.0;
+        ((va * va * inv + vb * vb * t).sqrt() * 255.0 + 0.5).clamp(0.0, 255.0) as u32
+    };
+    COLORREF(ch(0) | (ch(8) << 8) | (ch(16) << 16))
+}
+
+fn sync_anim_targets_now(ui: &mut AppUiState) {
+    let en = ui.controller.is_enabled();
+    let pa = ui.controller.is_paused();
+    for (slot, val) in [
+        (0, en),
+        (1, pa),
+        (2, ui.cfg.app.use_system_osd),
+        (3, ui.autostart),
+        (4, ui.cfg.app.start_enabled),
+        (5, ui.cfg.app.pause_in_fullscreen),
+        (6, ui.cfg.app.show_notifications),
+        (7, ui.cfg.volume.enabled),
+        (8, !ui.cfg.volume.up_increases),
+        (9, ui.cfg.brightness.enabled),
+        (10, !ui.cfg.brightness.right_increases),
+        (11, ui.cfg.extra_edges.bottom_invert),
+        (12, ui.cfg.extra_edges.left_invert),
+        (13, ui.cfg.extra_edges.top_invert),
+        (14, ui.cfg.brightness.allow_dxva2_external),
+        (15, ui.cfg.app.allow_screen_edge_auto_fallback),
+        (16, ui.cfg.recognition.corner_action_exact_count),
+        (17, ui.cfg.recognition.cancel_on_contact_count_change),
+        (18, ui.cfg.recognition.require_confident_contacts),
+        (19, ui.cfg.app.enable_logging),
+        (20, ui.cfg.app.check_updates),
+    ] {
+        ui.toggle_anim[slot] = if val { 1.0 } else { 0.0 };
+    }
+    ui.seg_anim[0] = match ui.cfg.app.activation_modifier {
+        ActivationModifier::Alt => 0.0,
+        ActivationModifier::Ctrl => 1.0,
+        ActivationModifier::Shift => 2.0,
+        ActivationModifier::None => 3.0,
+    };
+    ui.seg_anim[1] = edge_to_idx(ui.cfg.volume.edge) as f32;
+    ui.seg_anim[2] = axis_to_idx(ui.cfg.volume.axis) as f32;
+    ui.seg_anim[3] = edge_to_idx(ui.cfg.brightness.edge) as f32;
+    ui.seg_anim[4] = axis_to_idx(ui.cfg.brightness.axis) as f32;
+    for sid in [
+        SliderId::VolSpeed,
+        SliderId::VolMin,
+        SliderId::VolMax,
+        SliderId::BriSpeed,
+        SliderId::BriMin,
+        SliderId::BriMax,
+        SliderId::StepRatio,
+        SliderId::ZoneLeft,
+        SliderId::ZoneTop,
+        SliderId::ZoneRight,
+        SliderId::ZoneBottom,
+        SliderId::ZoneCornerW,
+        SliderId::ZoneCornerH,
+        SliderId::VolHz,
+        SliderId::BriHz,
+        SliderId::Deadzone,
+        SliderId::TapDuration,
+        SliderId::TapInterval,
+        SliderId::TapDrift,
+        SliderId::Debounce,
+    ] {
+        ui.slider_anim[slider_idx(sid)] = slider_ratio(&ui.cfg, sid);
+    }
+}
+
+fn slider_ratio(cfg: &EdgeTapConfig, id: SliderId) -> f32 {
+    let (lo, hi, _) = slider_spec(id);
+    if hi > lo {
+        ((slider_value(cfg, id) - lo) / (hi - lo)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn step_animations(ui: &mut AppUiState) -> bool {
+    let mut animating = false;
+    let nav_t = (NAV_Y0 + ui.active_page as i32 * (NAV_H + NAV_GAP)) as f32;
+    let nd = nav_t - ui.nav_anim_y;
+    if nd.abs() < 0.4 {
+        ui.nav_anim_y = nav_t;
+    } else {
+        ui.nav_anim_y += nd * 0.30;
+        animating = true;
+    }
+
+    let en = ui.controller.is_enabled();
+    let pa = ui.controller.is_paused();
+    for (slot, val) in [
+        (0, en),
+        (1, pa),
+        (2, ui.cfg.app.use_system_osd),
+        (3, ui.autostart),
+        (4, ui.cfg.app.start_enabled),
+        (5, ui.cfg.app.pause_in_fullscreen),
+        (6, ui.cfg.app.show_notifications),
+        (7, ui.cfg.volume.enabled),
+        (8, !ui.cfg.volume.up_increases),
+        (9, ui.cfg.brightness.enabled),
+        (10, !ui.cfg.brightness.right_increases),
+        (11, ui.cfg.extra_edges.bottom_invert),
+        (12, ui.cfg.extra_edges.left_invert),
+        (13, ui.cfg.extra_edges.top_invert),
+        (14, ui.cfg.brightness.allow_dxva2_external),
+        (15, ui.cfg.app.allow_screen_edge_auto_fallback),
+        (16, ui.cfg.recognition.corner_action_exact_count),
+        (17, ui.cfg.recognition.cancel_on_contact_count_change),
+        (18, ui.cfg.recognition.require_confident_contacts),
+        (19, ui.cfg.app.enable_logging),
+        (20, ui.cfg.app.check_updates),
+    ] {
+        let tgt = if val { 1.0 } else { 0.0 };
+        let diff = tgt - ui.toggle_anim[slot];
+        if diff.abs() < 0.008 {
+            ui.toggle_anim[slot] = tgt;
+        } else {
+            ui.toggle_anim[slot] += diff * 0.28;
+            animating = true;
+        }
+    }
+
+    let seg_targets = [
+        match ui.cfg.app.activation_modifier {
+            ActivationModifier::Alt => 0.0,
+            ActivationModifier::Ctrl => 1.0,
+            ActivationModifier::Shift => 2.0,
+            ActivationModifier::None => 3.0,
+        },
+        edge_to_idx(ui.cfg.volume.edge) as f32,
+        axis_to_idx(ui.cfg.volume.axis) as f32,
+        edge_to_idx(ui.cfg.brightness.edge) as f32,
+        axis_to_idx(ui.cfg.brightness.axis) as f32,
+    ];
+    for (i, tgt) in seg_targets.into_iter().enumerate() {
+        let diff = tgt - ui.seg_anim[i];
+        if diff.abs() < 0.008 {
+            ui.seg_anim[i] = tgt;
+        } else {
+            ui.seg_anim[i] += diff * 0.28;
+            animating = true;
+        }
+    }
+
+    for sid in [
+        SliderId::VolSpeed,
+        SliderId::VolMin,
+        SliderId::VolMax,
+        SliderId::BriSpeed,
+        SliderId::BriMin,
+        SliderId::BriMax,
+        SliderId::StepRatio,
+        SliderId::ZoneLeft,
+        SliderId::ZoneTop,
+        SliderId::ZoneRight,
+        SliderId::ZoneBottom,
+        SliderId::ZoneCornerW,
+        SliderId::ZoneCornerH,
+        SliderId::VolHz,
+        SliderId::BriHz,
+        SliderId::Deadzone,
+        SliderId::TapDuration,
+        SliderId::TapInterval,
+        SliderId::TapDrift,
+        SliderId::Debounce,
+    ] {
+        let i = slider_idx(sid);
+        let tgt = slider_ratio(&ui.cfg, sid);
+        if ui.dragging_slider.is_some_and(|(ds, _)| ds == sid) {
+            ui.slider_anim[i] = tgt;
+            continue;
+        }
+        let diff = tgt - ui.slider_anim[i];
+        if diff.abs() < 0.004 {
+            ui.slider_anim[i] = tgt;
+        } else {
+            ui.slider_anim[i] += diff * 0.30;
+            animating = true;
+        }
+    }
+
+    if let Some(h) = ui.hover_hit {
+        if !ui.hover_anim.iter().any(|(x, _)| *x == h) {
+            ui.hover_anim.push((h, 0.0));
+        }
+    }
+    for (id, v) in &mut ui.hover_anim {
+        let tgt = if ui.hover_hit == Some(*id) { 1.0 } else { 0.0 };
+        let diff = tgt - *v;
+        if diff.abs() < 0.02 {
+            *v = tgt;
+        } else {
+            *v += diff * 0.30;
+            animating = true;
+        }
+    }
+    ui.hover_anim
+        .retain(|(id, v)| ui.hover_hit == Some(*id) || *v > 0.02);
+    !animating
 }
 
 pub fn active_hwnd() -> Option<HWND> {
@@ -1445,6 +1805,7 @@ fn quick_save_cfg<F: FnOnce(&mut EdgeTapConfig)>(msg: &str, f: F) {
             }
             Err(e) => set_status_unlocked(&e, 2),
         }
+        kick_anim(hwnd);
         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
     }
 }
@@ -1985,7 +2346,7 @@ fn draw_nav_icon(_hdc: HDC, idx: usize, x: i32, y: i32, d: u32, col: COLORREF) {
     }
 }
 
-fn draw_toggle(hdc: HDC, d: u32, rx: i32, cy: i32, on: bool, hovered: bool) -> RECT {
+fn draw_toggle(hdc: HDC, d: u32, rx: i32, cy: i32, anim_t: f32, hov_t: f32) -> RECT {
     let w = scale_dpi(46, d);
     let h = scale_dpi(26, d);
     let rc = RECT {
@@ -1994,28 +2355,27 @@ fn draw_toggle(hdc: HDC, d: u32, rx: i32, cy: i32, on: bool, hovered: bool) -> R
         right: rx,
         bottom: cy + h / 2,
     };
-    let (track, border) = if on {
-        let t = if hovered { COL_AMBER_HOVER } else { COL_AMBER };
-        (t, t)
-    } else if hovered {
-        (COLORREF(0x0052_585C), COLORREF(0x0066_6C72))
-    } else {
-        (COL_TOGGLE_OFF, COLORREF(0x004F_555A))
-    };
+    let t = anim_t.clamp(0.0, 1.0);
+    let hv = hov_t.clamp(0.0, 1.0);
+    let off_tr = blend_cr(COL_TOGGLE_OFF, COLORREF(0x0045_3831), hv);
+    let off_bd = blend_cr(COL_TOGGLE_OFF_BDR, COL_ACCENT, hv * 0.55);
+    let on_tr = blend_cr(COL_ACCENT, COL_ACCENT_HOVER, hv);
+    let track = blend_cr(off_tr, on_tr, t);
+    let border = blend_cr(off_bd, on_tr, t);
     fill_round_rect(hdc, rc, h, track, border, 1);
+
     let fcy = (rc.top + rc.bottom) as f32 * 0.5;
     let track_r = (rc.bottom - rc.top) as f32 * 0.5;
-    let knob_r = track_r - (3.0 * d as f32 / 96.0);
-    let kcx = if on {
-        rc.right as f32 - track_r
-    } else {
-        rc.left as f32 + track_r
-    };
-    let knob = if on { COL_KNOB_DARK } else { COL_KNOB_LIGHT };
+    let knob_r = track_r - (3.0 * d as f32 / 96.0) + hv * (0.4 * d as f32 / 96.0);
+    let x_off = rc.left as f32 + track_r;
+    let x_on = rc.right as f32 - track_r;
+    let kcx = x_off + (x_on - x_off) * t;
+    let knob = blend_cr(COL_KNOB_LIGHT, COL_ON_ACCENT, t);
     fill_circle_aa(kcx, fcy, knob_r, knob);
     rc
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_pill_button(
     hdc: HDC,
     ui: &AppUiState,
@@ -2023,41 +2383,47 @@ fn draw_pill_button(
     label: &str,
     primary: bool,
     danger: bool,
-    hovered: bool,
+    id: HitId,
 ) {
     let d = ui.dpi;
-    let h = rc.bottom - rc.top;
-    let (bg, border, fg, font) = if primary {
-        (
-            if hovered { COL_AMBER_HOVER } else { COL_AMBER },
-            if hovered { COL_AMBER_HOVER } else { COL_AMBER },
-            COL_KNOB_DARK,
-            ui.font_row_bold,
-        )
-    } else if danger {
-        (
-            if hovered {
-                COL_DANGER_HOVER
-            } else {
-                COL_DANGER_BG
-            },
-            COL_DANGER_BORDER,
-            COL_DANGER_TEXT,
-            ui.font_row,
-        )
-    } else {
-        (
-            if hovered { COL_BTN_HOVER } else { COL_BTN_BG },
-            COL_BTN_BORDER,
-            COL_TEXT_PRIMARY,
-            ui.font_row,
-        )
+    let hv = hover_amount(ui, id);
+    let pressed = ui.pressed_hit == Some(id);
+    let dy = if pressed { scale_dpi(1, d).max(1) } else { 0 };
+    let draw_rc = RECT {
+        left: rc.left,
+        top: rc.top + dy,
+        right: rc.right,
+        bottom: rc.bottom + dy,
     };
-    fill_round_rect(hdc, rc, h, bg, border, scale_dpi(1, d).max(1));
+    let h = draw_rc.bottom - draw_rc.top;
+    let (bg, border, fg, font) = if primary {
+        let base = if pressed {
+            COL_ACCENT_PRESSED
+        } else {
+            blend_cr(COL_ACCENT, COL_ACCENT_HOVER, hv)
+        };
+        (base, base, COL_ON_ACCENT, ui.font_row_bold)
+    } else if danger {
+        let base = if pressed {
+            COLORREF(0x0013_0E20)
+        } else {
+            blend_cr(COL_DANGER_BG, COL_DANGER_HOVER, hv)
+        };
+        (base, COL_DANGER_BORDER, COL_DANGER_TEXT, ui.font_row)
+    } else {
+        let base = if pressed {
+            COL_BTN_PRESSED
+        } else {
+            blend_cr(COL_BTN_BG, COL_BTN_HOVER, hv)
+        };
+        let bdr = blend_cr(COL_BTN_BORDER, COL_ACCENT, hv * 0.65);
+        (base, bdr, COL_TEXT_PRIMARY, ui.font_row)
+    };
+    fill_round_rect(hdc, draw_rc, h, bg, border, scale_dpi(1, d).max(1));
     draw_text(
         hdc,
         label,
-        rc,
+        draw_rc,
         font,
         fg,
         DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
@@ -2074,6 +2440,7 @@ fn draw_segmented(
     seg_w: i32,
     labels: &[&str],
     selected: usize,
+    anim_pos: f32,
     make_id: impl Fn(usize) -> HitId,
 ) {
     let d = ui.dpi;
@@ -2088,6 +2455,18 @@ fn draw_segmented(
         bottom: cy + h / 2,
     };
     fill_round_rect(hdc, tray, h, COL_SEG_BG, COL_CARD_BORDER, 1);
+
+    // Smooth sliding active blue pill indicator
+    let pos = anim_pos.clamp(0.0, labels.len().saturating_sub(1) as f32);
+    let ind_l = tray.left + pad + (pos * sw as f32).round() as i32;
+    let ind_rc = RECT {
+        left: ind_l,
+        top: tray.top + pad,
+        right: ind_l + sw,
+        bottom: tray.bottom - pad,
+    };
+    fill_round_rect(hdc, ind_rc, h - pad * 2, COL_ACCENT, COL_ACCENT, 1);
+
     for (i, lbl) in labels.iter().enumerate() {
         let rc = RECT {
             left: tray.left + pad + i as i32 * sw,
@@ -2097,14 +2476,10 @@ fn draw_segmented(
         };
         let id = make_id(i);
         let is_sel = i == selected;
-        let is_hov = ui.hover_hit == Some(id);
-        if is_sel || is_hov {
-            let col = if is_sel {
-                COL_SEG_ACTIVE
-            } else {
-                COL_CARD_HOVER
-            };
-            fill_round_rect(hdc, rc, h - pad * 2, col, col, 1);
+        let hv = hover_amount(ui, id);
+        if !is_sel && hv > 0.02 {
+            let hc = blend_cr(COL_SEG_BG, COL_CARD_HOVER, hv);
+            fill_round_rect(hdc, rc, h - pad * 2, hc, hc, 1);
         }
         draw_text(
             hdc,
@@ -2116,9 +2491,9 @@ fn draw_segmented(
                 ui.font_small
             },
             if is_sel {
-                COL_TEXT_PRIMARY
+                COL_ON_ACCENT
             } else {
-                COL_TEXT_SEC
+                blend_cr(COL_TEXT_SEC, COL_TEXT_PRIMARY, hv)
             },
             DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
         );
@@ -2257,15 +2632,13 @@ fn draw_slider(
 ) {
     let d = ui.dpi;
     let s = |v: i32| scale_dpi(v, d);
-    let (lo, hi, _) = slider_spec(id);
-    let val = slider_value(&ui.cfg, id).clamp(lo, hi);
-    let ratio = if hi > lo {
-        ((val - lo) / (hi - lo)).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let ratio = ui.slider_anim[slider_idx(id)].clamp(0.0, 1.0);
     let dragging = ui.dragging_slider.is_some_and(|(sid, _)| sid == id);
-    let hovered = ui.hover_hit == Some(HitId::Slider(id)) || dragging;
+    let hv = if dragging {
+        1.0
+    } else {
+        hover_amount(ui, HitId::Slider(id))
+    };
 
     draw_text(
         hdc,
@@ -2290,7 +2663,7 @@ fn draw_slider(
             bottom: rc.top + s(18),
         },
         ui.font_small,
-        if hovered { COL_AMBER } else { COL_TEXT_PRIMARY },
+        blend_cr(COL_TEXT_PRIMARY, COL_ACCENT_HOVER, hv),
         DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
 
@@ -2305,9 +2678,11 @@ fn draw_slider(
         bottom: tcy + half_t,
     };
     let track_w = (tr - tl).max(1);
-    let tx = tl + (track_w as f32 * ratio).round() as i32;
+    let ftx = tl as f32 + track_w as f32 * ratio;
+    let tx = ftx.round() as i32;
 
     fill_round_rect(hdc, track_rc, half_t * 2, COL_TOGGLE_OFF, COL_TOGGLE_OFF, 1);
+    let active_col = blend_cr(COL_ACCENT, COL_ACCENT_HOVER, hv);
     if tx > tl {
         fill_round_rect(
             hdc,
@@ -2318,28 +2693,28 @@ fn draw_slider(
                 bottom: track_rc.bottom,
             },
             half_t * 2,
-            if hovered { COL_AMBER_HOVER } else { COL_AMBER },
-            if hovered { COL_AMBER_HOVER } else { COL_AMBER },
+            active_col,
+            active_col,
             1,
         );
     }
-    let kn_r = if hovered {
-        7.5 * d as f32 / 96.0
-    } else {
-        6.5 * d as f32 / 96.0
-    };
-    let ftx = tx as f32;
+    let kn_r = (6.5 + hv * 1.1) * d as f32 / 96.0;
     let ftcy = tcy as f32;
-    if dragging {
+    if dragging || hv > 0.05 {
+        let halo_col = blend_cr(
+            COL_CARD_BG,
+            COL_ACCENT,
+            if dragging { 1.0 } else { hv * 0.65 },
+        );
         stroke_circle_aa(
             ftx,
             ftcy,
             kn_r + (2.0 * d as f32 / 96.0),
-            (2.0 * d as f32 / 96.0).max(1.5),
-            COL_AMBER,
+            (2.0 * d as f32 / 96.0).max(1.4),
+            halo_col,
         );
     }
-    fill_circle_aa(ftx, ftcy, kn_r, COL_KNOB_LIGHT);
+    fill_circle_aa(ftx, ftcy, kn_r, COL_ON_ACCENT);
     stroke_circle_aa(
         ftx,
         ftcy,
@@ -2392,8 +2767,8 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, rc: RECT) {
     let d = ui.dpi;
     let pw = rc.right - rc.left;
     let ph = rc.bottom - rc.top;
-    let pr = scale_dpi(14, d);
-    fill_round_rect(hdc, rc, pr, COL_PAD_BG, COL_AMBER, scale_dpi(2, d).max(1));
+    let pr = scale_dpi(28, d); // diameter -> 14px radius
+    fill_round_rect(hdc, rc, pr, COL_PAD_BG, COL_ACCENT, scale_dpi(2, d).max(1));
     let pad_in = scale_dpi(6, d);
     let lw_r = ui.cfg.zones.left_edge_ratio.clamp(0.03, 0.35);
     let tw_r = ui.cfg.zones.top_edge_ratio.clamp(0.03, 0.35);
@@ -2408,7 +2783,7 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, rc: RECT) {
     let tw = (ph as f32 * tw_r) as i32;
     let rw = (pw as f32 * rw_r) as i32;
     let bh = (ph as f32 * bw_r) as i32;
-    let zr = scale_dpi(9, d);
+    let zr = (pr - pad_in * 2).max(scale_dpi(12, d)); // concentric inner radius
 
     let strips = [
         (
@@ -2541,8 +2916,7 @@ fn draw_zone_map(hdc: HDC, ui: &AppUiState, rc: RECT) {
 fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
     let d = ui.dpi;
     let s = |v: i32| scale_dpi(v, d);
-    let (ox, oy) = content_offsets(client, d);
-    let cx = |v: i32| s(v) + ox;
+    let (cl, cw, oy) = content_metrics(client, d);
     let cy = |v: i32| s(v) + oy;
     let mut hits = Vec::with_capacity(48);
     let mut slider_tracks: Vec<(SliderId, RECT)> = Vec::with_capacity(20);
@@ -2573,7 +2947,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         );
         let _ = DeleteObject(HGDIOBJ(br_div.0));
 
-        // Sidebar brand header (clean, matching Smooth)
+        // Sidebar brand header
         if !ui.icon.is_invalid() {
             let _ = DrawIconEx(hdc, s(20), s(22), ui.icon, s(28), s(28), 0, None, DI_NORMAL);
         }
@@ -2591,7 +2965,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
         );
 
-        // Smooth sliding amber-outlined active pill
+        // Smooth sliding electric-blue active nav pill
         let ay1 = s(ui.nav_anim_y.round() as i32);
         let act_rc = RECT {
             left: s(14),
@@ -2602,9 +2976,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         fill_round_rect(
             hdc,
             act_rc,
-            s(12),
-            COL_AMBER_BG,
-            COL_AMBER,
+            s(20),
+            COL_ACCENT_BG,
+            COL_ACCENT,
             s(1).max(1) + if d >= 120 { 1 } else { 0 },
         );
 
@@ -2618,14 +2992,15 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             };
             let is_act = idx == ui.active_page;
             let id = HitId::Nav(idx);
-            let is_hov = ui.hover_hit == Some(id) && !is_act;
-            if is_hov {
-                fill_round_rect(hdc, rc, s(12), COL_CARD_BG, COL_CARD_BG, 1);
+            let hv = hover_amount(ui, id);
+            if !is_act && hv > 0.02 {
+                let hc = blend_cr(COL_BG_SIDEBAR, COL_CARD_HOVER, hv);
+                fill_round_rect(hdc, rc, s(20), hc, hc, 1);
             }
-            let fg = if is_act || is_hov {
+            let fg = if is_act {
                 COL_TEXT_PRIMARY
             } else {
-                COL_TEXT_SEC
+                blend_cr(COL_TEXT_SEC, COL_TEXT_PRIMARY, hv)
             };
             draw_nav_icon(
                 hdc,
@@ -2633,7 +3008,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 s(28),
                 y1 + (s(NAV_H) - s(15)) / 2,
                 d,
-                if is_act { COL_AMBER } else { fg },
+                if is_act { COL_ACCENT_HOVER } else { fg },
             );
             draw_text(
                 hdc,
@@ -2670,15 +3045,15 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         );
     }
 
-    // Helper closures for Smooth-style rounded row cards & headings
+    // Helper closures for responsive, aligned, concentric-radius cards & rows
     let section_hdr = |y: i32, text: &str| {
         draw_text(
             hdc,
             text,
             RECT {
-                left: cx(CONTENT_X),
+                left: cl,
                 top: cy(y),
-                right: cx(CONTENT_X + CONTENT_W),
+                right: cl + cw,
                 bottom: cy(y + 22),
             },
             ui.font_sec,
@@ -2686,33 +3061,28 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
         );
     };
-    let row_card = |y: i32, h: i32, hovered: bool| {
+    let row_card = |y: i32, h: i32, hv: f32| {
         let rc = RECT {
-            left: cx(CONTENT_X),
+            left: cl,
             top: cy(y),
-            right: cx(CONTENT_X + CONTENT_W),
+            right: cl + cw,
             bottom: cy(y + h),
         };
-        fill_round_rect(
-            hdc,
-            rc,
-            s(14),
-            if hovered { COL_CARD_HOVER } else { COL_CARD_BG },
-            COL_CARD_BORDER,
-            1,
-        );
+        let fill = blend_cr(COL_CARD_BG, COL_CARD_HOVER, hv);
+        let bdr = blend_cr(COL_CARD_BORDER, COL_ACCENT, hv * 0.35);
+        fill_round_rect(hdc, rc, s(24), fill, bdr, 1);
         rc
     };
-    let row_titles = |rc: RECT, title: &str, subtitle: Option<&str>| {
+    let row_titles = |rc: RECT, title: &str, subtitle: Option<&str>, right_reserve: i32| {
         if let Some(sub) = subtitle {
             draw_text(
                 hdc,
                 title,
                 RECT {
                     left: rc.left + s(18),
-                    top: rc.top + s(5),
-                    right: rc.right - s(160),
-                    bottom: rc.top + s(25),
+                    top: rc.top + s(6),
+                    right: rc.right - s(right_reserve),
+                    bottom: rc.top + s(26),
                 },
                 ui.font_row,
                 COL_TEXT_PRIMARY,
@@ -2723,9 +3093,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 sub,
                 RECT {
                     left: rc.left + s(18),
-                    top: rc.top + s(24),
-                    right: rc.right - s(160),
-                    bottom: rc.bottom - s(4),
+                    top: rc.top + s(25),
+                    right: rc.right - s(right_reserve),
+                    bottom: rc.bottom - s(5),
                 },
                 ui.font_sub,
                 COL_TEXT_SEC,
@@ -2738,7 +3108,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 RECT {
                     left: rc.left + s(18),
                     top: rc.top,
-                    right: rc.right - s(160),
+                    right: rc.right - s(right_reserve),
                     bottom: rc.bottom,
                 },
                 ui.font_row,
@@ -2747,19 +3117,15 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             );
         }
     };
-    let toggle_row = |hits: &mut Vec<HitZone>,
-                      y: i32,
-                      h: i32,
-                      title: &str,
-                      sub: Option<&str>,
-                      val: bool,
-                      id: HitId| {
-        let hov = ui.hover_hit == Some(id);
-        let rc = row_card(y, h, hov);
-        row_titles(rc, title, sub);
-        let trc = draw_toggle(hdc, d, rc.right - s(18), (rc.top + rc.bottom) / 2, val, hov);
-        hits.push(HitZone { id, rc: trc });
-    };
+    let toggle_row =
+        |hits: &mut Vec<HitZone>, y: i32, h: i32, title: &str, sub: Option<&str>, id: HitId| {
+            let hv = hover_amount(ui, id);
+            let at = toggle_slot(id).map(|i| ui.toggle_anim[i]).unwrap_or(0.0);
+            let rc = row_card(y, h, hv);
+            row_titles(rc, title, sub, 82);
+            let trc = draw_toggle(hdc, d, rc.right - s(18), (rc.top + rc.bottom) / 2, at, hv);
+            hits.push(HitZone { id, rc: trc });
+        };
     let action_row = |hits: &mut Vec<HitZone>,
                       y: i32,
                       h: i32,
@@ -2770,8 +3136,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                       primary: bool,
                       danger: bool,
                       id: HitId| {
-        let rc = row_card(y, h, false);
-        row_titles(rc, title, sub);
+        let rc = row_card(y, h, 0.0);
+        row_titles(rc, title, sub, btn_w + 36);
         let cy_mid = (rc.top + rc.bottom) / 2;
         let brc = RECT {
             left: rc.right - s(18 + btn_w),
@@ -2779,19 +3145,44 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             right: rc.right - s(18),
             bottom: cy_mid + s(17),
         };
-        let hov = ui.hover_hit == Some(id);
-        draw_pill_button(hdc, ui, brc, btn_lbl, primary, danger, hov);
+        draw_pill_button(hdc, ui, brc, btn_lbl, primary, danger, id);
         hits.push(HitZone { id, rc: brc });
     };
+    let col3_rect = |rc: RECT, i: i32, top_off: i32, h: i32| {
+        let inner = cw - s(36);
+        let gap = s(16);
+        let sw = (inner - gap * 2) / 3;
+        let l = rc.left + s(18) + i * (sw + gap);
+        let r = if i == 2 { rc.right - s(18) } else { l + sw };
+        RECT {
+            left: l,
+            top: rc.top + s(top_off),
+            right: r,
+            bottom: rc.top + s(top_off + h),
+        }
+    };
+    let col2_rect = |rc: RECT, i: i32, top_off: i32, h: i32| {
+        let inner = cw - s(36);
+        let gap = s(16);
+        let sw = (inner - gap) / 2;
+        let l = rc.left + s(18) + i * (sw + gap);
+        let r = if i == 1 { rc.right - s(18) } else { l + sw };
+        RECT {
+            left: l,
+            top: rc.top + s(top_off),
+            right: r,
+            bottom: rc.top + s(top_off + h),
+        }
+    };
 
-    // Page title
+    // Page title + uniform top-right Reset page button
     draw_text(
         hdc,
         NAV_LABELS[ui.active_page],
         RECT {
-            left: cx(CONTENT_X),
+            left: cl,
             top: cy(18),
-            right: cx(CONTENT_X + CONTENT_W - 120),
+            right: cl + cw - s(124),
             bottom: cy(54),
         },
         ui.font_h1,
@@ -2799,9 +3190,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
     let rbtn = RECT {
-        left: cx(CONTENT_X + CONTENT_W - 108),
+        left: cl + cw - s(108),
         top: cy(20),
-        right: cx(CONTENT_X + CONTENT_W),
+        right: cl + cw,
         bottom: cy(52),
     };
     draw_pill_button(
@@ -2811,7 +3202,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         "Reset page",
         false,
         false,
-        ui.hover_hit == Some(HitId::BtnResetPage),
+        HitId::BtnResetPage,
     );
     hits.push(HitZone {
         id: HitId::BtnResetPage,
@@ -2845,7 +3236,6 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 58,
                 "EdgeTap active",
                 Some(&state_sub),
-                enabled,
                 HitId::ToggleEnabled,
             );
             toggle_row(
@@ -2854,35 +3244,14 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 54,
                 "Pause for now",
                 Some("Temporarily stop edge slides and corner taps"),
-                paused,
                 HitId::TogglePaused,
             );
-            let trig_rc = row_card(222, 56, false);
-            draw_text(
-                hdc,
+            let trig_rc = row_card(222, 56, 0.0);
+            row_titles(
+                trig_rc,
                 "Trigger key",
-                RECT {
-                    left: trig_rc.left + s(18),
-                    top: trig_rc.top + s(7),
-                    right: trig_rc.left + s(280),
-                    bottom: trig_rc.top + s(29),
-                },
-                ui.font_row,
-                COL_TEXT_PRIMARY,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
-            );
-            draw_text(
-                hdc,
-                "Key to hold while using edges or corners",
-                RECT {
-                    left: trig_rc.left + s(18),
-                    top: trig_rc.top + s(28),
-                    right: trig_rc.left + s(320),
-                    bottom: trig_rc.bottom - s(6),
-                },
-                ui.font_sub,
-                COL_TEXT_SEC,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                Some("Key to hold while using edges or corners"),
+                268,
             );
             let trig_idx = match ui.cfg.app.activation_modifier {
                 ActivationModifier::Alt => 0,
@@ -2894,11 +3263,12 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 ui,
                 &mut hits,
-                trig_rc.right - s(16),
+                trig_rc.right - s(18),
                 (trig_rc.top + trig_rc.bottom) / 2,
                 58,
                 &TRIG_SHORT,
                 trig_idx,
+                ui.seg_anim[0],
                 HitId::SegTrigger,
             );
             toggle_row(
@@ -2907,7 +3277,6 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 54,
                 "Windows slider bar",
                 Some("Show the built-in Volume and Brightness flyout bars"),
-                ui.cfg.app.use_system_osd,
                 HitId::ToggleSystemOsd,
             );
 
@@ -2918,7 +3287,6 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 48,
                 "Start with Windows",
                 None,
-                ui.autostart,
                 HitId::ToggleAutostart,
             );
             toggle_row(
@@ -2927,7 +3295,6 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 48,
                 "Turn on at launch",
                 None,
-                ui.cfg.app.start_enabled,
                 HitId::ToggleStartEnabled,
             );
             toggle_row(
@@ -2936,7 +3303,6 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 54,
                 "Step aside for games",
                 Some("Pauses automatically in fullscreen games, videos, and presentations"),
-                ui.cfg.app.pause_in_fullscreen,
                 HitId::ToggleFullscreen,
             );
             toggle_row(
@@ -2945,14 +3311,13 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 48,
                 "Show tray tips",
                 None,
-                ui.cfg.app.show_notifications,
                 HitId::ToggleNotifs,
             );
         }
         // ===== PAGE 1: SLIDERS =====
         1 => {
             section_hdr(62, "Volume slider");
-            let vcard = row_card(84, 132, false);
+            let vcard = row_card(84, 132, 0.0);
             draw_text(
                 hdc,
                 "Volume",
@@ -2971,8 +3336,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 d,
                 vcard.right - s(18),
                 vcard.top + s(24),
-                ui.cfg.volume.enabled,
-                ui.hover_hit == Some(HitId::ToggleVolEnabled),
+                ui.toggle_anim[7],
+                hover_amount(ui, HitId::ToggleVolEnabled),
             );
             hits.push(HitZone {
                 id: HitId::ToggleVolEnabled,
@@ -2987,6 +3352,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 56,
                 &EDGE_SHORT,
                 edge_to_idx(ui.cfg.volume.edge),
+                ui.seg_anim[1],
                 HitId::SegVolEdge,
             );
             draw_segmented(
@@ -2998,6 +3364,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 71,
                 &AXIS_SHORT,
                 axis_to_idx(ui.cfg.volume.axis),
+                ui.seg_anim[2],
                 HitId::SegVolAxis,
             );
             draw_text(
@@ -3018,29 +3385,27 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 d,
                 vcard.left + s(272),
                 vcard.top + s(60),
-                !ui.cfg.volume.up_increases,
-                ui.hover_hit == Some(HitId::ToggleVolInvert),
+                ui.toggle_anim[8],
+                hover_amount(ui, HitId::ToggleVolInvert),
             );
             hits.push(HitZone {
                 id: HitId::ToggleVolInvert,
                 rc: vft,
             });
-            for (lbl, sid, sx) in [
-                ("Speed", SliderId::VolSpeed, 18),
-                ("Min level", SliderId::VolMin, 228),
-                ("Max level", SliderId::VolMax, 438),
-            ] {
+            for (i, (lbl, sid)) in [
+                ("Speed", SliderId::VolSpeed),
+                ("Min level", SliderId::VolMin),
+                ("Max level", SliderId::VolMax),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 draw_slider(
                     hdc,
                     ui,
                     &mut hits,
                     &mut slider_tracks,
-                    RECT {
-                        left: vcard.left + s(sx),
-                        top: vcard.top + s(84),
-                        right: vcard.left + s(sx + 194),
-                        bottom: vcard.top + s(124),
-                    },
+                    col3_rect(vcard, i as i32, 84, 40),
                     lbl,
                     sid,
                     COL_TEXT_SEC,
@@ -3048,7 +3413,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             }
 
             section_hdr(226, "Brightness slider");
-            let bcard = row_card(248, 132, false);
+            let bcard = row_card(248, 132, 0.0);
             draw_text(
                 hdc,
                 "Brightness",
@@ -3067,8 +3432,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 d,
                 bcard.right - s(18),
                 bcard.top + s(24),
-                ui.cfg.brightness.enabled,
-                ui.hover_hit == Some(HitId::ToggleBriEnabled),
+                ui.toggle_anim[9],
+                hover_amount(ui, HitId::ToggleBriEnabled),
             );
             hits.push(HitZone {
                 id: HitId::ToggleBriEnabled,
@@ -3083,6 +3448,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 56,
                 &EDGE_SHORT,
                 edge_to_idx(ui.cfg.brightness.edge),
+                ui.seg_anim[3],
                 HitId::SegBriEdge,
             );
             draw_segmented(
@@ -3094,6 +3460,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 71,
                 &AXIS_SHORT,
                 axis_to_idx(ui.cfg.brightness.axis),
+                ui.seg_anim[4],
                 HitId::SegBriAxis,
             );
             draw_text(
@@ -3114,29 +3481,27 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 d,
                 bcard.left + s(272),
                 bcard.top + s(60),
-                !ui.cfg.brightness.right_increases,
-                ui.hover_hit == Some(HitId::ToggleBriInvert),
+                ui.toggle_anim[10],
+                hover_amount(ui, HitId::ToggleBriInvert),
             );
             hits.push(HitZone {
                 id: HitId::ToggleBriInvert,
                 rc: bft,
             });
-            for (lbl, sid, sx) in [
-                ("Speed", SliderId::BriSpeed, 18),
-                ("Min level", SliderId::BriMin, 228),
-                ("Max level", SliderId::BriMax, 438),
-            ] {
+            for (i, (lbl, sid)) in [
+                ("Speed", SliderId::BriSpeed),
+                ("Min level", SliderId::BriMin),
+                ("Max level", SliderId::BriMax),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 draw_slider(
                     hdc,
                     ui,
                     &mut hits,
                     &mut slider_tracks,
-                    RECT {
-                        left: bcard.left + s(sx),
-                        top: bcard.top + s(84),
-                        right: bcard.left + s(sx + 194),
-                        bottom: bcard.top + s(124),
-                    },
+                    col3_rect(bcard, i as i32, 84, 40),
                     lbl,
                     sid,
                     COL_TEXT_SEC,
@@ -3144,38 +3509,38 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             }
 
             section_hdr(390, "Other edges (video seek, scroll, tabs)");
-            for (ry, title, sub, inv_val, inv_id) in [
+            for (ry, title, sub, slot, inv_id) in [
                 (
                     412,
                     "Bottom edge",
                     "Right = forward, Left = back (YouTube, VLC)",
-                    ui.cfg.extra_edges.bottom_invert,
+                    11,
                     HitId::ToggleBottomInvert,
                 ),
                 (
-                    464,
+                    466,
                     "Left edge",
                     "Optional extra action (when Brightness moves)",
-                    ui.cfg.extra_edges.left_invert,
+                    12,
                     HitId::ToggleLeftInvert,
                 ),
                 (
-                    516,
+                    520,
                     "Top edge",
                     "Optional scroll, tab switch, or seek",
-                    ui.cfg.extra_edges.top_invert,
+                    13,
                     HitId::ToggleTopInvert,
                 ),
             ] {
-                let rc = row_card(ry, 46, false);
-                row_titles(rc, title, Some(sub));
+                let rc = row_card(ry, 48, 0.0);
+                row_titles(rc, title, Some(sub), 296);
                 draw_text(
                     hdc,
                     "Flip",
                     RECT {
-                        left: rc.right - s(104),
+                        left: rc.right - s(106),
                         top: rc.top,
-                        right: rc.right - s(70),
+                        right: rc.right - s(72),
                         bottom: rc.bottom,
                     },
                     ui.font_small,
@@ -3185,46 +3550,39 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 let trc = draw_toggle(
                     hdc,
                     d,
-                    rc.right - s(16),
+                    rc.right - s(18),
                     (rc.top + rc.bottom) / 2,
-                    inv_val,
-                    ui.hover_hit == Some(inv_id),
+                    ui.toggle_anim[slot],
+                    hover_amount(ui, inv_id),
                 );
                 hits.push(HitZone {
                     id: inv_id,
                     rc: trc,
                 });
             }
+            let step_r = (cl + cw / 2).min(cl + s(320));
             draw_slider(
                 hdc,
                 ui,
                 &mut hits,
                 &mut slider_tracks,
                 RECT {
-                    left: cx(CONTENT_X + 4),
-                    top: cy(570),
-                    right: cx(CONTENT_X + 276),
-                    bottom: cy(610),
+                    left: cl + s(18),
+                    top: cy(576),
+                    right: step_r,
+                    bottom: cy(616),
                 },
                 "Step size",
                 SliderId::StepRatio,
                 COL_TEXT_SEC,
             );
             let sv = RECT {
-                left: cx(CONTENT_X + CONTENT_W - 104),
-                top: cy(574),
-                right: cx(CONTENT_X + CONTENT_W),
-                bottom: cy(608),
+                left: cl + cw - s(104),
+                top: cy(579),
+                right: cl + cw,
+                bottom: cy(613),
             };
-            draw_pill_button(
-                hdc,
-                ui,
-                sv,
-                "Save",
-                true,
-                false,
-                ui.hover_hit == Some(HitId::BtnSave),
-            );
+            draw_pill_button(hdc, ui, sv, "Save", true, false, HitId::BtnSave);
             hits.push(HitZone {
                 id: HitId::BtnSave,
                 rc: sv,
@@ -3233,17 +3591,17 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         // ===== PAGE 2: CORNERS =====
         2 => {
             section_hdr(68, "Click a corner shortcut to edit");
-            row_card(94, 212, false);
+            row_card(94, 200, 0.0); // 12px symmetric inset around 176px (8×22) listbox
             let (_, _, label) = SLOT_META[ui.selected_slot.min(7)];
-            section_hdr(322, &format!("Editing: {label}"));
-            let r1 = row_card(348, 56, false);
+            section_hdr(312, &format!("Editing: {label}"));
+            let r1 = row_card(336, 54, 0.0);
             draw_text(
                 hdc,
                 "Do this",
                 RECT {
                     left: r1.left + s(18),
                     top: r1.top,
-                    right: r1.left + s(150),
+                    right: r1.left + s(126),
                     bottom: r1.bottom,
                 },
                 ui.font_row,
@@ -3252,7 +3610,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             );
 
             let ty = get_sel(ui.cmb_act_type);
-            let r2 = row_card(414, 96, false);
+            let r2 = row_card(400, 94, 0.0);
             match ty {
                 5 => {
                     draw_text(
@@ -3261,8 +3619,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                         RECT {
                             left: r2.left + s(18),
                             top: r2.top + s(14),
-                            right: r2.left + s(130),
-                            bottom: r2.top + s(48),
+                            right: r2.left + s(126),
+                            bottom: r2.top + s(44),
                         },
                         ui.font_row,
                         COL_TEXT_PRIMARY,
@@ -3273,7 +3631,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                         "Updates immediately when you choose a shortcut.",
                         RECT {
                             left: r2.left + s(18),
-                            top: r2.top + s(58),
+                            top: r2.top + s(56),
                             right: r2.right - s(18),
                             bottom: r2.bottom - s(10),
                         },
@@ -3289,8 +3647,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                         RECT {
                             left: r2.left + s(18),
                             top: r2.top + s(14),
-                            right: r2.left + s(130),
-                            bottom: r2.top + s(48),
+                            right: r2.left + s(126),
+                            bottom: r2.top + s(44),
                         },
                         ui.font_row,
                         COL_TEXT_PRIMARY,
@@ -3298,9 +3656,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                     );
                     let brc = RECT {
                         left: r2.right - s(126),
-                        top: r2.top + s(15),
+                        top: r2.top + s(13),
                         right: r2.right - s(18),
-                        bottom: r2.top + s(49),
+                        bottom: r2.top + s(45),
                     };
                     draw_pill_button(
                         hdc,
@@ -3309,7 +3667,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                         "Other app…",
                         false,
                         false,
-                        ui.hover_hit == Some(HitId::BtnBrowseApp),
+                        HitId::BtnBrowseApp,
                     );
                     hits.push(HitZone {
                         id: HitId::BtnBrowseApp,
@@ -3327,7 +3685,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                         ),
                         RECT {
                             left: r2.left + s(18),
-                            top: r2.top + s(58),
+                            top: r2.top + s(56),
                             right: r2.right - s(18),
                             bottom: r2.bottom - s(10),
                         },
@@ -3343,8 +3701,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                         RECT {
                             left: r2.left + s(18),
                             top: r2.top + s(14),
-                            right: r2.left + s(130),
-                            bottom: r2.top + s(48),
+                            right: r2.left + s(126),
+                            bottom: r2.top + s(44),
                         },
                         ui.font_row,
                         COL_TEXT_PRIMARY,
@@ -3355,7 +3713,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                         "Type a site like youtube.com — https:// is added automatically.",
                         RECT {
                             left: r2.left + s(18),
-                            top: r2.top + s(58),
+                            top: r2.top + s(56),
                             right: r2.right - s(18),
                             bottom: r2.bottom - s(10),
                         },
@@ -3379,30 +3737,22 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "Light finger taps trigger shortcuts; normal corner clicks still work like a mouse.",
                 RECT {
-                    left: cx(CONTENT_X),
-                    top: cy(534),
-                    right: cx(CONTENT_X + 520),
-                    bottom: cy(564),
+                    left: cl,
+                    top: cy(518),
+                    right: cl + cw - s(118),
+                    bottom: cy(548),
                 },
                 ui.font_sub,
                 COL_TEXT_MUTED,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
             );
             let sv = RECT {
-                left: cx(CONTENT_X + CONTENT_W - 104),
-                top: cy(530),
-                right: cx(CONTENT_X + CONTENT_W),
-                bottom: cy(564),
+                left: cl + cw - s(104),
+                top: cy(516),
+                right: cl + cw,
+                bottom: cy(550),
             };
-            draw_pill_button(
-                hdc,
-                ui,
-                sv,
-                "Save",
-                true,
-                false,
-                ui.hover_hit == Some(HitId::BtnSave),
-            );
+            draw_pill_button(hdc, ui, sv, "Save", true, false, HitId::BtnSave);
             hits.push(HitZone {
                 id: HitId::BtnSave,
                 rc: sv,
@@ -3410,50 +3760,47 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         }
         // ===== PAGE 3: ZONES =====
         3 => {
-            row_card(70, 266, false);
+            let pz_card = row_card(70, 266, 0.0);
+            let pw = (cw - s(140)).clamp(s(380), s(640));
+            let pl = pz_card.left + (cw - pw) / 2;
             draw_zone_map(
                 hdc,
                 ui,
                 RECT {
-                    left: cx(CONTENT_X + 104),
-                    top: cy(92),
-                    right: cx(CONTENT_X + CONTENT_W - 104),
-                    bottom: cy(314),
+                    left: pl,
+                    top: pz_card.top + s(22),
+                    right: pl + pw,
+                    bottom: pz_card.bottom - s(22),
                 },
             );
             section_hdr(348, "Zone sizes (% of touchpad)");
-            let zc1 = row_card(374, 74, false);
-            let zc2 = row_card(456, 74, false);
+            let zc1 = row_card(374, 74, 0.0);
+            let zc2 = row_card(456, 74, 0.0);
             for (rc, items) in [
                 (
                     zc1,
                     [
-                        ("Left edge", SliderId::ZoneLeft, 18),
-                        ("Top edge", SliderId::ZoneTop, 228),
-                        ("Right edge", SliderId::ZoneRight, 438),
+                        ("Left edge", SliderId::ZoneLeft),
+                        ("Top edge", SliderId::ZoneTop),
+                        ("Right edge", SliderId::ZoneRight),
                     ],
                 ),
                 (
                     zc2,
                     [
-                        ("Bottom edge", SliderId::ZoneBottom, 18),
-                        ("Corner width", SliderId::ZoneCornerW, 228),
-                        ("Corner height", SliderId::ZoneCornerH, 438),
+                        ("Bottom edge", SliderId::ZoneBottom),
+                        ("Corner width", SliderId::ZoneCornerW),
+                        ("Corner height", SliderId::ZoneCornerH),
                     ],
                 ),
             ] {
-                for (lbl, sid, sx) in items {
+                for (i, (lbl, sid)) in items.into_iter().enumerate() {
                     draw_slider(
                         hdc,
                         ui,
                         &mut hits,
                         &mut slider_tracks,
-                        RECT {
-                            left: rc.left + s(sx),
-                            top: rc.top + s(18),
-                            right: rc.left + s(sx + 194),
-                            bottom: rc.top + s(58),
-                        },
+                        col3_rect(rc, i as i32, 18, 40),
                         lbl,
                         sid,
                         COL_TEXT_PRIMARY,
@@ -3464,30 +3811,22 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "Drag sliders to resize zones live (edges 3–35%, corners 6–35%).",
                 RECT {
-                    left: cx(CONTENT_X),
+                    left: cl,
                     top: cy(546),
-                    right: cx(CONTENT_X + 520),
+                    right: cl + cw - s(118),
                     bottom: cy(576),
                 },
                 ui.font_sub,
                 COL_TEXT_MUTED,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
             );
             let sv = RECT {
-                left: cx(CONTENT_X + CONTENT_W - 104),
+                left: cl + cw - s(104),
                 top: cy(542),
-                right: cx(CONTENT_X + CONTENT_W),
+                right: cl + cw,
                 bottom: cy(576),
             };
-            draw_pill_button(
-                hdc,
-                ui,
-                sv,
-                "Save",
-                true,
-                false,
-                ui.hover_hit == Some(HitId::BtnSave),
-            );
+            draw_pill_button(hdc, ui, sv, "Save", true, false, HitId::BtnSave);
             hits.push(HitZone {
                 id: HitId::BtnSave,
                 rc: sv,
@@ -3496,14 +3835,15 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         // ===== PAGE 4: ADVANCED =====
         4 => {
             section_hdr(62, "Detection & backends");
-            let c1 = row_card(84, 148, false);
+            let c1 = row_card(84, 148, 0.0);
+            let half = (cw - s(36 + 16)) / 2;
             draw_text(
                 hdc,
                 "Input mode",
                 RECT {
                     left: c1.left + s(18),
                     top: c1.top + s(12),
-                    right: c1.left + s(98),
+                    right: c1.left + s(96),
                     bottom: c1.top + s(40),
                 },
                 ui.font_small,
@@ -3514,9 +3854,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "Pause key",
                 RECT {
-                    left: c1.left + s(358),
+                    left: c1.left + s(18) + half + s(16),
                     top: c1.top + s(12),
-                    right: c1.left + s(434),
+                    right: c1.left + s(18) + half + s(86),
                     bottom: c1.top + s(40),
                 },
                 ui.font_small,
@@ -3536,15 +3876,18 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 COL_TEXT_SEC,
                 DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
+            let mid_l = c1.left + s(234);
+            let mid_r = c1.right - s(140);
+            let hz_w = ((mid_r - mid_l - s(16)) / 2).max(s(88));
             draw_slider(
                 hdc,
                 ui,
                 &mut hits,
                 &mut slider_tracks,
                 RECT {
-                    left: c1.left + s(234),
+                    left: mid_l,
                     top: c1.top + s(54),
-                    right: c1.left + s(346),
+                    right: mid_l + hz_w,
                     bottom: c1.top + s(94),
                 },
                 "Vol Hz",
@@ -3557,9 +3900,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 &mut hits,
                 &mut slider_tracks,
                 RECT {
-                    left: c1.left + s(362),
+                    left: mid_l + hz_w + s(16),
                     top: c1.top + s(54),
-                    right: c1.left + s(474),
+                    right: mid_r,
                     bottom: c1.top + s(94),
                 },
                 "Bri Hz",
@@ -3570,22 +3913,22 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "DXVA2",
                 RECT {
-                    left: c1.left + s(494),
+                    left: c1.right - s(122),
                     top: c1.top + s(60),
-                    right: c1.left + s(576),
+                    right: c1.right - s(72),
                     bottom: c1.top + s(90),
                 },
                 ui.font_small,
                 COL_TEXT_SEC,
-                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                DT_RIGHT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
             let dx_t = draw_toggle(
                 hdc,
                 d,
                 c1.right - s(18),
                 c1.top + s(75),
-                ui.cfg.brightness.allow_dxva2_external,
-                ui.hover_hit == Some(HitId::ToggleDxva2),
+                ui.toggle_anim[14],
+                hover_amount(ui, HitId::ToggleDxva2),
             );
             hits.push(HitZone {
                 id: HitId::ToggleDxva2,
@@ -3609,8 +3952,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 d,
                 c1.right - s(18),
                 c1.top + s(121),
-                ui.cfg.app.allow_screen_edge_auto_fallback,
-                ui.hover_hit == Some(HitId::ToggleAutoFallback),
+                ui.toggle_anim[15],
+                hover_amount(ui, HitId::ToggleAutoFallback),
             );
             hits.push(HitZone {
                 id: HitId::ToggleAutoFallback,
@@ -3618,76 +3961,61 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             });
 
             section_hdr(244, "Sensitivity & tap timing");
-            let c2 = row_card(266, 172, false);
-            for (lbl, sid, sx) in [
-                ("Deadzone", SliderId::Deadzone, 18),
-                ("Tap time", SliderId::TapDuration, 228),
-                ("Tap gap", SliderId::TapInterval, 438),
-            ] {
+            let c2 = row_card(266, 172, 0.0);
+            for (i, (lbl, sid)) in [
+                ("Deadzone", SliderId::Deadzone),
+                ("Tap time", SliderId::TapDuration),
+                ("Tap gap", SliderId::TapInterval),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 draw_slider(
                     hdc,
                     ui,
                     &mut hits,
                     &mut slider_tracks,
-                    RECT {
-                        left: c2.left + s(sx),
-                        top: c2.top + s(12),
-                        right: c2.left + s(sx + 194),
-                        bottom: c2.top + s(52),
-                    },
+                    col3_rect(c2, i as i32, 12, 40),
                     lbl,
                     sid,
                     COL_TEXT_SEC,
                 );
             }
-            for (lbl, sid, sx) in [
-                ("Finger drift", SliderId::TapDrift, 18),
-                ("Repeat delay", SliderId::Debounce, 334),
-            ] {
+            for (i, (lbl, sid)) in [
+                ("Finger drift", SliderId::TapDrift),
+                ("Repeat delay", SliderId::Debounce),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 draw_slider(
                     hdc,
                     ui,
                     &mut hits,
                     &mut slider_tracks,
-                    RECT {
-                        left: c2.left + s(sx),
-                        top: c2.top + s(58),
-                        right: c2.left + s(sx + 298),
-                        bottom: c2.top + s(98),
-                    },
+                    col2_rect(c2, i as i32, 58, 40),
                     lbl,
                     sid,
                     COL_TEXT_SEC,
                 );
             }
-            for (lbl, lx, val, id) in [
-                (
-                    "Exact count",
-                    18,
-                    ui.cfg.recognition.corner_action_exact_count,
-                    HitId::ToggleExactCount,
-                ),
-                (
-                    "Cancel on 2+",
-                    220,
-                    ui.cfg.recognition.cancel_on_contact_count_change,
-                    HitId::ToggleCancelMulti,
-                ),
-                (
-                    "Palm reject",
-                    436,
-                    ui.cfg.recognition.require_confident_contacts,
-                    HitId::TogglePalmReject,
-                ),
-            ] {
+            for (i, (lbl, slot, id)) in [
+                ("Exact count", 16, HitId::ToggleExactCount),
+                ("Cancel on 2+", 17, HitId::ToggleCancelMulti),
+                ("Palm reject", 18, HitId::TogglePalmReject),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let crc = col3_rect(c2, i as i32, 108, 26);
                 draw_text(
                     hdc,
                     lbl,
                     RECT {
-                        left: c2.left + s(lx),
-                        top: c2.top + s(108),
-                        right: c2.left + s(lx + 110),
-                        bottom: c2.top + s(134),
+                        left: crc.left,
+                        top: crc.top,
+                        right: crc.right - s(54),
+                        bottom: crc.bottom,
                     },
                     ui.font_small,
                     COL_TEXT_PRIMARY,
@@ -3696,10 +4024,10 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 let trc = draw_toggle(
                     hdc,
                     d,
-                    c2.left + s(lx + 160),
-                    c2.top + s(121),
-                    val,
-                    ui.hover_hit == Some(id),
+                    crc.right,
+                    (crc.top + crc.bottom) / 2,
+                    ui.toggle_anim[slot],
+                    hover_amount(ui, id),
                 );
                 hits.push(HitZone { id, rc: trc });
             }
@@ -3730,14 +4058,15 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             );
 
             section_hdr(448, "Exclusions & tools");
-            let c3 = row_card(470, 148, false);
+            let c3 = row_card(470, 148, 0.0);
+            let split_rx = c3.left + s(18) + half + s(16);
             draw_text(
                 hdc,
                 "Ignore apps (e.g. game.exe)",
                 RECT {
                     left: c3.left + s(18),
                     top: c3.top + s(8),
-                    right: c3.left + s(320),
+                    right: c3.left + s(18) + half,
                     bottom: c3.top + s(28),
                 },
                 ui.font_sub,
@@ -3748,7 +4077,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "Extra link types (beyond http/https)",
                 RECT {
-                    left: c3.left + s(344),
+                    left: split_rx,
                     top: c3.top + s(8),
                     right: c3.right - s(18),
                     bottom: c3.top + s(28),
@@ -3761,7 +4090,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "e.g. slack, mailto (never logged).",
                 RECT {
-                    left: c3.left + s(344),
+                    left: split_rx,
                     top: c3.top + s(60),
                     right: c3.right - s(18),
                     bottom: c3.top + s(80),
@@ -3770,13 +4099,12 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 COL_TEXT_MUTED,
                 DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
             );
-            for (bx, bw, lbl, id, primary) in [
-                (18, 96, "Diagnostics", HitId::BtnDiag, false),
-                (122, 74, "DXVA2", HitId::BtnDiagDxva2, false),
-                (204, 96, "Config file", HitId::BtnOpenToml, false),
-                (308, 72, "Folder", HitId::BtnOpenFolder, false),
-                (388, 86, "Reset all", HitId::BtnReset, false),
-                (534, 98, "Save", HitId::BtnSave, true),
+            for (bx, bw, lbl, id) in [
+                (18, 96, "Diagnostics", HitId::BtnDiag),
+                (122, 74, "DXVA2", HitId::BtnDiagDxva2),
+                (204, 96, "Config file", HitId::BtnOpenToml),
+                (308, 72, "Folder", HitId::BtnOpenFolder),
+                (388, 86, "Reset all", HitId::BtnReset),
             ] {
                 let brc = RECT {
                     left: c3.left + s(bx),
@@ -3784,20 +4112,31 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                     right: c3.left + s(bx + bw),
                     bottom: c3.top + s(136),
                 };
-                draw_pill_button(hdc, ui, brc, lbl, primary, false, ui.hover_hit == Some(id));
+                draw_pill_button(hdc, ui, brc, lbl, false, false, id);
                 hits.push(HitZone { id, rc: brc });
             }
+            let sv = RECT {
+                left: c3.right - s(116),
+                top: c3.top + s(102),
+                right: c3.right - s(18),
+                bottom: c3.top + s(136),
+            };
+            draw_pill_button(hdc, ui, sv, "Save", true, false, HitId::BtnSave);
+            hits.push(HitZone {
+                id: HitId::BtnSave,
+                rc: sv,
+            });
         }
-        // ===== PAGE 5: PRIVACY (Directly modeled after Smooth!) =====
+        // ===== PAGE 5: PRIVACY =====
         5 => {
             section_hdr(72, "What stays here");
             draw_text(
                 hdc,
                 "There is no account and no tracking. Your settings, shortcuts, and local logs live in one folder on this PC and are never sent anywhere.",
                 RECT {
-                    left: cx(CONTENT_X),
+                    left: cl,
                     top: cy(100),
-                    right: cx(CONTENT_X + CONTENT_W),
+                    right: cl + cw,
                     bottom: cy(146),
                 },
                 ui.font_row,
@@ -3808,9 +4147,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "App titles, keystrokes, and excluded app names are never written to logs. Diagnostics only record counts and touchpad dimensions.",
                 RECT {
-                    left: cx(CONTENT_X),
+                    left: cl,
                     top: cy(150),
-                    right: cx(CONTENT_X + CONTENT_W),
+                    right: cl + cw,
                     bottom: cy(192),
                 },
                 ui.font_row,
@@ -3823,7 +4162,6 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 62,
                 "Keep local error logs",
                 Some("Stored only on this PC; turn off to stop writing log files"),
-                ui.cfg.app.enable_logging,
                 HitId::ToggleLogging,
             );
 
@@ -3832,9 +4170,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 hdc,
                 "GitHub is asked for new EdgeTap versions only when Look for new versions is switched on (in About). Turn it off for zero internet access at all.",
                 RECT {
-                    left: cx(CONTENT_X),
+                    left: cl,
                     top: cy(320),
-                    right: cx(CONTENT_X + CONTENT_W),
+                    right: cl + cw,
                     bottom: cy(366),
                 },
                 ui.font_row,
@@ -3867,7 +4205,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 HitId::BtnDiag,
             );
         }
-        // ===== PAGE 6: ABOUT (Directly modeled after Smooth!) =====
+        // ===== PAGE 6: ABOUT =====
         _ => {
             section_hdr(72, "EdgeTap");
             let up_status = ui.controller.update_status();
@@ -3948,16 +4286,15 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 62,
                 "Look for new versions",
                 Some("Asks GitHub a few times a day; nothing is installed by itself"),
-                ui.cfg.app.check_updates,
                 HitId::ToggleCheckUpdates,
             );
             draw_text(
                 hdc,
                 "Free open-source software under the MIT license. An independent project, not connected with Microsoft.",
                 RECT {
-                    left: cx(CONTENT_X),
+                    left: cl,
                     top: cy(252),
-                    right: cx(CONTENT_X + CONTENT_W),
+                    right: cl + cw,
                     bottom: cy(280),
                 },
                 ui.font_sub,
@@ -4014,9 +4351,9 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             hdc,
             &ui.status_text,
             RECT {
-                left: cx(CONTENT_X),
+                left: cl,
                 top: client.bottom - s(38),
-                right: cx(CONTENT_X + CONTENT_W),
+                right: cl + cw,
                 bottom: client.bottom - s(14),
             },
             ui.font_small,
@@ -4663,15 +5000,7 @@ unsafe extern "system" fn app_wnd_proc(
                     .with(|c| {
                         let mut g = c.try_borrow_mut().ok()?;
                         let ui = g.as_mut()?;
-                        let target = (NAV_Y0 + ui.active_page as i32 * (NAV_H + NAV_GAP)) as f32;
-                        let delta = target - ui.nav_anim_y;
-                        let fin = delta.abs() < 0.7;
-                        if fin {
-                            ui.nav_anim_y = target;
-                        } else {
-                            ui.nav_anim_y += delta * 0.36;
-                        }
-                        Some(fin)
+                        Some(step_animations(ui))
                     })
                     .unwrap_or(true);
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
@@ -4710,6 +5039,7 @@ unsafe extern "system" fn app_wnd_proc(
                 let (sid, trc) = ui.dragging_slider?;
                 let ratio = (x - trc.left) as f32 / (trc.right - trc.left).max(1) as f32;
                 apply_slider_ratio(&mut ui.cfg, sid, ratio);
+                ui.slider_anim[slider_idx(sid)] = slider_ratio(&ui.cfg, sid);
                 Some(())
             });
             if dragged.is_some() {
@@ -4738,6 +5068,7 @@ unsafe extern "system" fn app_wnd_proc(
                 }
             });
             if changed.is_some() {
+                kick_anim(hwnd);
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
@@ -4754,6 +5085,7 @@ unsafe extern "system" fn app_wnd_proc(
                 })
                 .unwrap_or(false);
             if changed {
+                kick_anim(hwnd);
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
@@ -4775,34 +5107,61 @@ unsafe extern "system" fn app_wnd_proc(
                     });
                     if started.is_some() {
                         unsafe { SetCapture(hwnd) };
+                        kick_anim(hwnd);
                         let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                     }
                     return LRESULT(0);
                 }
-                handle_hit_click(hwnd, id);
+                APP_UI.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(ui) = g.as_mut() {
+                            ui.pressed_hit = Some(id);
+                        }
+                    }
+                });
+                unsafe { SetCapture(hwnd) };
+                kick_anim(hwnd);
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let finished = APP_UI.with(|c| {
-                let mut g = c.try_borrow_mut().ok()?;
-                let ui = g.as_mut()?;
-                ui.dragging_slider.take()
-            });
-            if finished.is_some() {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (dragged, pressed) = APP_UI
+                .with(|c| {
+                    let mut g = c.try_borrow_mut().ok()?;
+                    let ui = g.as_mut()?;
+                    Some((ui.dragging_slider.take(), ui.pressed_hit.take()))
+                })
+                .unwrap_or((None, None));
+            if dragged.is_some() || pressed.is_some() {
                 let _ = unsafe { ReleaseCapture() };
+            }
+            if dragged.is_some() {
                 quick_save_cfg("Saved", |_| {});
+            } else if let Some(pid) = pressed {
+                if find_hit(x, y) == Some(pid) {
+                    handle_hit_click(hwnd, pid);
+                    kick_anim(hwnd);
+                }
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            let finished = APP_UI.with(|c| {
-                let mut g = c.try_borrow_mut().ok()?;
-                let ui = g.as_mut()?;
-                ui.dragging_slider.take()
-            });
-            if finished.is_some() {
+            let (dragged, pressed) = APP_UI
+                .with(|c| {
+                    let mut g = c.try_borrow_mut().ok()?;
+                    let ui = g.as_mut()?;
+                    Some((ui.dragging_slider.take(), ui.pressed_hit.take()))
+                })
+                .unwrap_or((None, None));
+            if dragged.is_some() {
                 quick_save_cfg("Saved", |_| {});
+            } else if pressed.is_some() {
+                kick_anim(hwnd);
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
             LRESULT(0)
         }
@@ -4856,7 +5215,7 @@ unsafe extern "system" fn app_wnd_proc(
                                 right: rc.left + scale_dpi(3, dpi),
                                 bottom: rc.bottom - scale_dpi(2, dpi),
                             };
-                            let br_bar = CreateSolidBrush(COL_AMBER);
+                            let br_bar = CreateSolidBrush(COL_ACCENT);
                             FillRect(hdc, &bar, br_bar);
                             let _ = DeleteObject(HGDIOBJ(br_bar.0));
                         }
@@ -4928,7 +5287,7 @@ unsafe extern "system" fn app_wnd_proc(
                                         },
                                         if selected { font_bold } else { font_row },
                                         if selected {
-                                            COL_AMBER
+                                            COL_ACCENT_HOVER
                                         } else {
                                             COL_TEXT_PRIMARY
                                         },
@@ -5233,64 +5592,72 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
 
     // Page 1: Sliders controls
     let p1 = &mut pages[1];
-    let cmb_bottom_act = mk(
+    let cmb_bottom_act = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 360,
-        423,
-        166,
-        200,
+        LayoutRule::RightEdge {
+            off_r: 120,
+            y: 424,
+            w: 166,
+            h: 200,
+        },
         ID_CMB_BOTTOM_ACT,
         font_small,
         Some(p1),
     );
     add_combo_items(cmb_bottom_act, &EDGE_ACTION_LABELS);
-    let cmb_left_act = mk(
+    let cmb_left_act = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 360,
-        475,
-        166,
-        200,
+        LayoutRule::RightEdge {
+            off_r: 120,
+            y: 478,
+            w: 166,
+            h: 200,
+        },
         ID_CMB_LEFT_ACT,
         font_small,
         Some(p1),
     );
     add_combo_items(cmb_left_act, &EDGE_ACTION_LABELS);
-    let cmb_top_act = mk(
+    let cmb_top_act = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 360,
-        527,
-        166,
-        200,
+        LayoutRule::RightEdge {
+            off_r: 120,
+            y: 532,
+            w: 166,
+            h: 200,
+        },
         ID_CMB_TOP_ACT,
         font_small,
         Some(p1),
     );
     add_combo_items(cmb_top_act, &EDGE_ACTION_LABELS);
 
-    // Page 2: Corners controls
+    // Page 2: Corners controls (12px symmetric inset around 176px = 8×22 listbox!)
     let p2 = &mut pages[2];
-    let lst_slots = mk(
+    let lst_slots = mk_r(
         hwnd,
         dpi,
         "LISTBOX",
         "",
         hid | WS_TABSTOP.0 | LBS_NOTIFY as u32 | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
-        CONTENT_X + 14,
-        108,
-        CONTENT_W - 28,
-        184,
+        LayoutRule::Stretch {
+            off_l: 12,
+            off_r: 12,
+            y: 106,
+            h: 176,
+        },
         ID_LST_SLOTS,
         font_row,
         Some(p2),
@@ -5303,31 +5670,35 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             Some(LPARAM(scale_dpi(22, dpi).max(20) as isize)),
         );
     }
-    let cmb_act_type = mk(
+    let cmb_act_type = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 132,
-        362,
-        286,
-        240,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 18,
+            y: 350,
+            h: 240,
+        },
         ID_CMB_ACT_TYPE,
         font_row,
         Some(p2),
     );
     add_combo_items(cmb_act_type, &ACT_TYPE_LABELS);
-    let cmb_hotkey = mk(
+    let cmb_hotkey = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 132,
-        430,
-        380,
-        260,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 18,
+            y: 416,
+            h: 260,
+        },
         ID_CMB_HOTKEY,
         font_row,
         Some(p2),
@@ -5343,30 +5714,34 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             );
         }
     }
-    let cmb_app_list = mk(
+    let cmb_app_list = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 132,
-        430,
-        366,
-        300,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 138,
+            y: 416,
+            h: 300,
+        },
         ID_CMB_APP_LIST,
         font_row,
         Some(p2),
     );
-    let ed_url = mk(
+    let ed_url = mk_r(
         hwnd,
         dpi,
         "EDIT",
         "",
         ed_st,
-        CONTENT_X + 132,
-        430,
-        496,
-        28,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 18,
+            y: 416,
+            h: 28,
+        },
         ID_ED_URL,
         font_row,
         Some(p2),
@@ -5374,52 +5749,60 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
 
     // Page 4: Advanced controls
     let p4 = &mut pages[4];
-    let cmb_mode = mk(
+    let cmb_mode = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 98,
-        98,
-        240,
-        180,
+        LayoutRule::SplitLeft {
+            pad: 18,
+            gap: 16,
+            lbl_w: 80,
+            y: 98,
+            h: 180,
+        },
         ID_CMB_MODE,
         font_small,
         Some(p4),
     );
     add_combo_items(cmb_mode, &INPUT_MODE_LABELS);
-    let cmb_pause_hk = mk(
+    let cmb_pause_hk = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 434,
-        98,
-        198,
-        140,
+        LayoutRule::SplitRight {
+            pad: 18,
+            gap: 16,
+            lbl_w: 70,
+            y: 98,
+            h: 140,
+        },
         ID_CMB_PAUSE_HK,
         font_small,
         Some(p4),
     );
     add_combo_items(cmb_pause_hk, &PAUSE_HOTKEY_LABELS);
-    let cmb_bri_backend = mk(
+    let cmb_bri_backend = mk_r(
         hwnd,
         dpi,
         "COMBOBOX",
         "",
         cmb_st,
-        CONTENT_X + 88,
-        148,
-        128,
-        110,
+        LayoutRule::LeftFixed {
+            off_l: 88,
+            y: 148,
+            w: 128,
+            h: 110,
+        },
         ID_CMB_BRI_BACKEND,
         font_small,
         Some(p4),
     );
     add_combo_items(cmb_bri_backend, &["WMI Internal", "Disabled"]);
-    let ed_excluded = mk(
+    let ed_excluded = mk_r(
         hwnd,
         dpi,
         "EDIT",
@@ -5429,24 +5812,30 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             | ES_AUTOVSCROLL
             | ES_MULTILINE as u32
             | ES_WANTRETURN as u32,
-        CONTENT_X + 18,
-        500,
-        308,
-        50,
+        LayoutRule::SplitLeft {
+            pad: 18,
+            gap: 16,
+            lbl_w: 0,
+            y: 500,
+            h: 50,
+        },
         0,
         font_small,
         Some(p4),
     );
-    let ed_schemes = mk(
+    let ed_schemes = mk_r(
         hwnd,
         dpi,
         "EDIT",
         "",
         ed_st,
-        CONTENT_X + 344,
-        500,
-        288,
-        25,
+        LayoutRule::SplitRight {
+            pad: 18,
+            gap: 16,
+            lbl_w: 0,
+            y: 500,
+            h: 25,
+        },
         0,
         font_small,
         Some(p4),
@@ -5459,7 +5848,7 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
     });
     let init_cfg = controller.config();
     APP_UI.with(|c| {
-        *c.borrow_mut() = Some(AppUiState {
+        let mut st = AppUiState {
             hwnd,
             dpi,
             icon,
@@ -5467,7 +5856,12 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             callbacks,
             active_page: 0,
             nav_anim_y: NAV_Y0 as f32,
+            toggle_anim: [0.0; TOGGLE_COUNT],
+            seg_anim: [0.0; SEG_COUNT],
+            slider_anim: [0.0; SLIDER_COUNT],
+            hover_anim: Vec::new(),
             hover_hit: None,
+            pressed_hit: None,
             dragging_slider: None,
             tracking_mouse: false,
             status_text: String::new(),
@@ -5507,11 +5901,14 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             cmb_bri_backend,
             ed_excluded,
             ed_schemes,
-        });
+        };
+        sync_anim_targets_now(&mut st);
+        *c.borrow_mut() = Some(st);
     });
 
     controller.set_update_listener(Some(on_updater_changed));
     populate_controls_unlocked();
+    apply_layout_unlocked(hwnd);
     switch_page_unlocked(0);
     let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
     let _ = unsafe { SetForegroundWindow(hwnd) };
