@@ -1,18 +1,18 @@
-# EdgeTap Measured Performance Benchmarks (`v0.25.0`)
+# EdgeTap Measured Performance Benchmarks (`v0.26.0`)
 
 All numbers below were measured directly on **Dell Inc. Latitude 5420**, **Windows 11 Pro Build `26320` (x64)**, release profile (`opt-level = "z"`, `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, **no UPX packing**), non-elevated.
 
-## Release Binary & Installer Sizes (`v0.25.0`)
+## Release Binary & Installer Sizes (`v0.26.0`)
 
 | Artifact | Size (bytes) | Size (KB / MB) | Notes |
 |---|---:|---:|---|
-| `edgetap.exe` | `1,981,952` | `1,935.5 KB` (`1.890 MB`) | Pure-Rust 10-shape gesture recognizer (`Circle`, `Square`, `Triangle`, `Z`, `W`, `N`, `M`, `V`, `U`, `S`) + 8-page light-blue UI with `Shapes` glyphs + 7-size SDF squircle icon (`30cbca990e88c8c2f8a43ca76bed0ad5bc4aa038a4571146e2b51e76af2db4c4`) |
-| `ptp_probe.exe` | `693,248` | `677.0 KB` (`0.661 MB`) | Precision Touchpad feasibility probe (`16`–`256 px` icons + manifest + `VERSIONINFO`; `c158c724ea6892f8485b871a590523ef03c8e0ffd7c8fe7ade8cb38f66c10acb`) |
-| `Setup.exe` / `Uninstall.exe` | `798,208` | `779.5 KB` (`0.761 MB`) | Smooth double-click auto-setup / reopen launcher + `--wizard` + full-reset uninstaller (`ca1f76f7599ed0f92f859faa02f3bc363ed5f39b1f847beb93760926a0e3cd6b`) |
-| `EdgeTap.exe` | `3,521,048` | `3.36 MB` | Primary standalone smooth single-file download (only file in `dist\` root; SHA-256 `b3aab6a2cfdf49b97fe7c8cbdc8e6f7d3d49f474fb695e5f0ab5439e24ef69c1`, CRC-32 `0xbdfb25b`; identical compat copy published as `EdgeTap-Setup.exe`) |
-| `edgetap-0.25.0-x86_64-pc-windows-msvc.zip` | `1,043,820` | `1,019.4 KB` | Portable archive (SHA-256 `e1b68fda89f013601bdb5283a94f5c770a77071edaba3e14493753ce0e94a8fc`) |
+| `edgetap.exe` | `1,985,024` | `1,938.5 KB` (`1.893 MB`) | Native-DPI squircle logo in sidebar/titlebar/tray + 7-size `16`–`256 px` `edgetap.ico` + 10 drawn shape gestures + light-blue 8-page UI (`8730bdd1f2e5cd9ddecdbacf006728c7c5ac61e3f932c94fa067a202132421d3`) |
+| `ptp_probe.exe` | `693,248` | `677.0 KB` (`0.661 MB`) | Precision Touchpad feasibility probe (`16`–`256 px` icons + manifest + `VERSIONINFO`; `562fda4f51d3aeff9d6ec8bc315a03ee09b5fd8cdcdd0945241f5651acbfcda0`) |
+| `Setup.exe` / `Uninstall.exe` | `802,304` | `783.5 KB` (`0.765 MB`) | Smooth double-click auto-setup / reopen launcher + `--wizard` + full-reset uninstaller + multi-res `edgetap.ico` (`fea61bbd0424342be9ccd61a29df0a6e9bf23b9d914d4d7674d79c78987a3aa5`) |
+| `EdgeTap.exe` | `3,530,055` | `3.37 MB` | Primary standalone smooth single-file download (only file in `dist\` root; SHA-256 `0c30289ac0a9c04179f05fc313b9c6454109d5e0be5bc5f0480a32dd76d7a565`, CRC-32 `0x6b4b2c08`; identical compat copy published as `EdgeTap-Setup.exe`) |
+| `edgetap-0.26.0-x86_64-pc-windows-msvc.zip` | `1,047,430` | `1,022.9 KB` | Portable archive (SHA-256 `188d0b809916835d7f5cdfa9875638b7be9983d19d14c296d006fbb83a505403`) |
 
-Latest live idle check (`v0.25.0`, `D:\dm3\EdgeTap\edgetap.exe --background`, `PID 15164`): **`0.79 MB` WS (trimmed)**, **`1.94 MB` private bytes**, **`0.0 ms` CPU delta (5s)**, `7` threads, `165` handles.
+Latest live idle check (`v0.26.0`, `D:\dm3\EdgeTap\edgetap.exe --background`, `PID 9224`): **`0.82 MB` WS (trimmed)**, **`1.91 MB` private bytes**, **`0.0 ms` CPU delta (5s)**, `7` threads, `165` handles.
 
 ## Idle Resource Usage: `v0.3.0` → `v0.7.0`
 

@@ -27,7 +27,7 @@ mod win_setup {
     use std::thread;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use edgetap::icon::{ICON_SIZE, build_ico_bytes, generate_icon_bgra_top_down};
+    use edgetap::icon::{ICON_SIZE, build_multi_ico_bytes, generate_icon_bgra_top_down};
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
@@ -939,7 +939,7 @@ mod win_setup {
         }
 
         let icon_path = opts.install_dir.join("edgetap.ico");
-        let ico_bytes = build_ico_bytes();
+        let ico_bytes = build_multi_ico_bytes();
         fs::write(&icon_path, &ico_bytes)
             .map_err(|e| format_io_err("writing edgetap.ico", &icon_path, &e))?;
         total_bytes = total_bytes.saturating_add(ico_bytes.len() as u64);

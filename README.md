@@ -9,13 +9,13 @@
 
 ## Quick Download (One File — Like `smooth`)
 
-[**Download `EdgeTap.exe`** (`v0.25.0`, ~`3.2 MB` — Windows 11 x64)](https://github.com/prinsladani7/edgetap/releases/download/v0.25.0/EdgeTap.exe)
+[**Download `EdgeTap.exe`** (`v0.26.0`, ~`3.4 MB` — Windows 11 x64)](https://github.com/prinsladani7/edgetap/releases/download/v0.26.0/EdgeTap.exe)
 
 1. Click **`EdgeTap.exe`** above — it downloads straight to your **Downloads** folder with a rounded light-blue EdgeTap icon (**no ZIP, no PowerShell, no admin prompt**).
 2. **Double-click `EdgeTap.exe`** — it **automatically sets up EdgeTap at default settings** (Start Menu, Desktop shortcut, Installed Apps, zero wizard clicks) and opens **EdgeTap Settings** right away.
 3. **Double-click `EdgeTap.exe` again anytime** — it **opens (or focuses) EdgeTap Settings** immediately without resetting or re-installing your customized settings.
 
-> Unsigned release notice: binaries are not Authenticode-signed yet, so Windows SmartScreen may show "Unknown publisher" on first run. Checksums are on the [releases page](https://github.com/prinsladani7/edgetap/releases/tag/v0.25.0).
+> **Windows SmartScreen notice:** Because `EdgeTap.exe` is currently **unsigned** (no paid Authenticode code-signing certificate yet), Windows may show **"Windows protected your PC"**. After verifying the SHA-256 checksum on the [releases page](https://github.com/prinsladani7/edgetap/releases/tag/v0.26.0), click **`More info` → `Run anyway`**. See [docs/signing-guide.md](docs/signing-guide.md) for how to remove this warning properly via code signing.
 
 ## Features
 
@@ -67,7 +67,7 @@ See [docs/compatibility.md](docs/compatibility.md) for the full hardware feasibi
 4. Want a custom install folder or **Portable mode**? Run `EdgeTap.exe --wizard` or use the silent CLI flags below.
 5. To uninstall (from **About > Uninstall...**, **Windows Settings > Apps > Installed apps > EdgeTap > Uninstall**, or `Uninstall.exe`), EdgeTap stops running processes, **automatically resets every setting and deletes all data, logs, backups, shortcuts, autostart entries, and app files** (uncheck the reset box in the Uninstall dialog or pass `--keep-settings` to keep `config.toml`).
 
-A portable ZIP (`edgetap-0.25.0-x86_64-pc-windows-msvc.zip`), legacy-updater alias (`EdgeTap-Setup.exe`), and `.sha256` files are published on the GitHub Release page alongside `EdgeTap.exe` (locally, `dist\` keeps only `EdgeTap.exe` at top level).
+A portable ZIP (`edgetap-0.26.0-x86_64-pc-windows-msvc.zip`), legacy-updater alias (`EdgeTap-Setup.exe`), and `.sha256` files are published on the GitHub Release page alongside `EdgeTap.exe` (locally, `dist\` keeps only `EdgeTap.exe` at top level).
 
 ### Optional Feasibility Probe (Recommended First)
 

@@ -43,10 +43,10 @@ use windows::Win32::UI::Shell::{
     ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    DrawIconEx, ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG,
-    ICON_SMALL, IDC_HAND, IsWindow, KillTimer, LBS_NOTIFY, LWA_ALPHA, LoadCursorW, MB_ICONERROR,
+    CBS_DROPDOWNLIST, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos, GetMessageW,
+    GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL,
+    IDC_HAND, IsWindow, KillTimer, LBS_NOTIFY, LWA_ALPHA, LoadCursorW, MB_ICONERROR,
     MB_ICONQUESTION, MB_OK, MB_YESNO, MINMAXINFO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
     RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
     SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow,
@@ -944,7 +944,6 @@ thread_local! {
 struct AppUiState {
     hwnd: HWND,
     dpi: u32,
-    icon: HICON,
     controller: Arc<AppController>,
     callbacks: UiCallbacks,
     active_page: usize,
@@ -3322,10 +3321,37 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         );
         let _ = DeleteObject(HGDIOBJ(br_div.0));
 
-        // Sidebar brand header
-        if !ui.icon.is_invalid() {
-            let _ = DrawIconEx(hdc, s(20), s(22), ui.icon, s(28), s(28), 0, None, DI_NORMAL);
-        }
+        // Sidebar brand header — render native-DPI squircle logo directly into DIB backbuffer
+        let logo_sz = s(28).max(16) as usize;
+        let logo_bgra = crate::icon::generate_icon_bgra_sized(logo_sz);
+        let lx0 = s(20);
+        let ly0 = s(22);
+        with_dib(|pixels, w, h| {
+            for row in 0..logo_sz {
+                let dy = ly0 + row as i32;
+                if dy < 0 || dy >= h {
+                    continue;
+                }
+                let dst_row = dy as usize * w as usize;
+                let src_row = row * logo_sz * 4;
+                for col in 0..logo_sz {
+                    let dx = lx0 + col as i32;
+                    if dx < 0 || dx >= w {
+                        continue;
+                    }
+                    let si = src_row + col * 4;
+                    let a = logo_bgra[si + 3] as f32 * (1.0 / 255.0);
+                    if a <= 0.002 {
+                        continue;
+                    }
+                    let sr = logo_bgra[si + 2] as f32 * (1.0 / 255.0);
+                    let sg = logo_bgra[si + 1] as f32 * (1.0 / 255.0);
+                    let sb = logo_bgra[si] as f32 * (1.0 / 255.0);
+                    let idx = dst_row + dx as usize;
+                    pixels[idx] = blend_px(pixels[idx], (sr * sr, sg * sg, sb * sb), a);
+                }
+            }
+        });
         draw_text(
             hdc,
             "EdgeTap",
@@ -7556,7 +7582,6 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         let mut st = AppUiState {
             hwnd,
             dpi,
-            icon,
             controller: Arc::clone(controller),
             callbacks,
             active_page: 0,
