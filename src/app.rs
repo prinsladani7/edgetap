@@ -169,8 +169,8 @@ use crate::config::{
 };
 use crate::diagnostics::{DiagnosticsInput, build_diagnostics_markdown, write_diagnostics_file};
 use crate::events::{
-    ActionResult, Corner, EdgeStepKind, GestureCommand, InputEvent, ResetReason, SystemSnapshot,
-    TapCount,
+    ActionResult, Corner, EdgeStepKind, GestureCommand, InputEvent, ResetReason, ShapeKind,
+    SystemSnapshot, TapCount,
 };
 use crate::gesture::GestureEngine;
 use crate::input::adapter::InputAdapter;
@@ -343,6 +343,7 @@ enum ActionJob {
     SetBrightness(u8),
     StepEdge { kind: EdgeStepKind, steps: i32 },
     CornerTap { corner: Corner, tap_count: TapCount },
+    ShapeDrawn { shape: ShapeKind },
     RefreshDevices,
     ReloadExecutor(Box<EdgeTapConfig>),
     Shutdown,
@@ -1414,6 +1415,19 @@ fn dispatch_commands(
                     dropped_actions.fetch_add(1, Ordering::Relaxed);
                 }
             }
+            GestureCommand::ShapeDrawn { shape, score, .. } => {
+                logger.info(
+                    "gesture",
+                    &format!(
+                        "Shape matched: {} ({:.0}%)",
+                        shape.display_name(),
+                        (score * 100.0).round()
+                    ),
+                );
+                if action_tx.try_send(ActionJob::ShapeDrawn { shape }).is_err() {
+                    dropped_actions.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             GestureCommand::StateChanged { .. } => {}
         }
     }
@@ -1657,6 +1671,30 @@ fn action_worker_loop(
                     }
                     ActionResult::Rejected { reason } => {
                         logger.warn("action", &format!("Rejected by policy: {reason}"));
+                    }
+                }
+            }
+            ActionJob::ShapeDrawn { shape } => {
+                let action: ActionConfig = cfg.shapes.actions.get(shape).clone();
+                if action == ActionConfig::None {
+                    continue;
+                }
+                let res = executor.execute(&action);
+                match res {
+                    ActionResult::Executed { action } => {
+                        logger.info(
+                            "action",
+                            &format!("Shape {} executed {action}", shape.display_name()),
+                        );
+                    }
+                    ActionResult::Skipped { reason } => {
+                        logger.info("action", &format!("Shape skipped ({reason})"));
+                    }
+                    ActionResult::Unavailable { reason } => {
+                        logger.warn("action", &format!("Shape unavailable: {reason}"));
+                    }
+                    ActionResult::Rejected { reason } => {
+                        logger.warn("action", &format!("Shape rejected by policy: {reason}"));
                     }
                 }
             }

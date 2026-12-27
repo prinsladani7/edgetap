@@ -116,3 +116,23 @@ type = "none"
 
 [actions.bottom_right.triple]
 type = "none"
+
+[shapes]
+# Hold the trigger key (Alt by default) and draw a shape anywhere on the touchpad center.
+enabled = true
+# Minimum bounding-box span (0.10..0.60 of touchpad) to recognize a drawn shape.
+min_size_ratio = 0.18
+# Minimum match strictness (0.50..0.95) to avoid accidental triggers.
+min_confidence = 0.72
+
+[shapes.actions]
+circle = { type = "none" }
+square = { type = "none" }
+triangle = { type = "none" }
+z = { type = "none" }
+w = { type = "none" }
+n = { type = "none" }
+m = { type = "none" }
+v = { type = "none" }
+u = { type = "none" }
+s = { type = "none" }

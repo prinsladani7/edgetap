@@ -19,12 +19,13 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC,
-    CreateDIBSection, CreateFontW, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
-    DeleteObject, DrawTextW, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
-    FONT_QUALITY, FW_NORMAL, FW_SEMIBOLD, FillRect, GdiFlush, HBRUSH, HDC, HFONT, HGDIOBJ,
-    InvalidateRect, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
-    SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION,
+    FONT_OUTPUT_PRECISION, FONT_QUALITY, FW_NORMAL, FW_SEMIBOLD, FillRect, GdiFlush,
+    GetStockObject, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LineTo, MoveToEx, NULL_BRUSH,
+    PAINTSTRUCT, PS_SOLID, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SRCCOPY,
+    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -65,7 +66,7 @@ use crate::config::{
     BrightnessBackendKind, Edge, EdgeAction, EdgeTapConfig, HotkeyPreset, InputMode, PauseHotkey,
     friendly_app_label, normalize_website_input,
 };
-use crate::events::{Corner, TapCount};
+use crate::events::{Corner, ShapeKind, TapCount};
 use crate::updater::{GITHUB_RELEASES_PAGE, UpdateStatus, launch_verified_update};
 
 // True Black + Light Blue Dark Palette (COLORREF = 0x00BBGGRR)
@@ -112,12 +113,12 @@ const WIN_W: i32 = 940;
 const WIN_H: i32 = 660;
 const SB_W: i32 = 226;
 const NAV_Y0: i32 = 76;
-const NAV_H: i32 = 40;
+const NAV_H: i32 = 38;
 const NAV_GAP: i32 = 4;
 
-const PAGE_COUNT: usize = 7;
+const PAGE_COUNT: usize = 8;
 const NAV_LABELS: [&str; PAGE_COUNT] = [
-    "General", "Sliders", "Corners", "Zones", "Advanced", "Privacy", "About",
+    "General", "Sliders", "Corners", "Shapes", "Zones", "Advanced", "Privacy", "About",
 ];
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -162,6 +163,11 @@ const ID_ED_URL: usize = 3046;
 const ID_CMB_MODE: usize = 3050;
 const ID_CMB_PAUSE_HK: usize = 3051;
 const ID_CMB_BRI_BACKEND: usize = 3052;
+const ID_LST_SHAPES: usize = 3060;
+const ID_CMB_SHAPE_ACT_TYPE: usize = 3061;
+const ID_CMB_SHAPE_HOTKEY: usize = 3062;
+const ID_CMB_SHAPE_APP_LIST: usize = 3063;
+const ID_ED_SHAPE_URL: usize = 3064;
 
 const EDGE_SHORT: [&str; 4] = ["Right", "Bottom", "Left", "Top"];
 const AXIS_SHORT: [&str; 2] = ["Up/Down", "L/R"];
@@ -243,6 +249,8 @@ enum SliderId {
     TapInterval,
     TapDrift,
     Debounce,
+    ShapeMinSize,
+    ShapeConfidence,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -269,6 +277,8 @@ enum HitId {
     ToggleLeftInvert,
     ToggleTopInvert,
     BtnBrowseApp,
+    ToggleShapesEnabled,
+    BtnBrowseShapeApp,
     ToggleDxva2,
     ToggleAutoFallback,
     ToggleExactCount,
@@ -890,6 +900,8 @@ fn slider_idx(id: SliderId) -> usize {
         SliderId::TapInterval => 17,
         SliderId::TapDrift => 18,
         SliderId::Debounce => 19,
+        SliderId::ShapeMinSize => 20,
+        SliderId::ShapeConfidence => 21,
     }
 }
 
@@ -916,13 +928,14 @@ fn toggle_slot(id: HitId) -> Option<usize> {
         HitId::TogglePalmReject => Some(18),
         HitId::ToggleLogging => Some(19),
         HitId::ToggleCheckUpdates => Some(20),
+        HitId::ToggleShapesEnabled => Some(21),
         _ => None,
     }
 }
 
-const TOGGLE_COUNT: usize = 21;
+const TOGGLE_COUNT: usize = 22;
 const SEG_COUNT: usize = 5;
-const SLIDER_COUNT: usize = 20;
+const SLIDER_COUNT: usize = 22;
 
 thread_local! {
     static CREATING_LAYOUT: std::cell::RefCell<Vec<LayoutEntry>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -950,6 +963,8 @@ struct AppUiState {
     autostart: bool,
     selected_slot: usize,
     loading_slot: bool,
+    selected_shape: usize,
+    loading_shape: bool,
     apps_loaded: bool,
     installed_apps: Vec<(String, String)>,
     app_combo_entries: Vec<(String, String)>,
@@ -980,6 +995,12 @@ struct AppUiState {
     cmb_hotkey: HWND,
     cmb_app_list: HWND,
     ed_url: HWND,
+
+    lst_shapes: HWND,
+    cmb_shape_act_type: HWND,
+    cmb_shape_hotkey: HWND,
+    cmb_shape_app_list: HWND,
+    ed_shape_url: HWND,
 
     cmb_mode: HWND,
     cmb_pause_hk: HWND,
@@ -1277,6 +1298,7 @@ fn sync_anim_targets_now(ui: &mut AppUiState) {
         (18, ui.cfg.recognition.require_confident_contacts),
         (19, ui.cfg.app.enable_logging),
         (20, ui.cfg.app.check_updates),
+        (21, ui.cfg.shapes.enabled),
     ] {
         ui.toggle_anim[slot] = if val { 1.0 } else { 0.0 };
     }
@@ -1311,6 +1333,8 @@ fn sync_anim_targets_now(ui: &mut AppUiState) {
         SliderId::TapInterval,
         SliderId::TapDrift,
         SliderId::Debounce,
+        SliderId::ShapeMinSize,
+        SliderId::ShapeConfidence,
     ] {
         ui.slider_anim[slider_idx(sid)] = slider_ratio(&ui.cfg, sid);
     }
@@ -1360,6 +1384,7 @@ fn step_animations(ui: &mut AppUiState) -> bool {
         (18, ui.cfg.recognition.require_confident_contacts),
         (19, ui.cfg.app.enable_logging),
         (20, ui.cfg.app.check_updates),
+        (21, ui.cfg.shapes.enabled),
     ] {
         let tgt = if val { 1.0 } else { 0.0 };
         let diff = tgt - ui.toggle_anim[slot];
@@ -1414,6 +1439,8 @@ fn step_animations(ui: &mut AppUiState) -> bool {
         SliderId::TapInterval,
         SliderId::TapDrift,
         SliderId::Debounce,
+        SliderId::ShapeMinSize,
+        SliderId::ShapeConfidence,
     ] {
         let i = slider_idx(sid);
         let tgt = slider_ratio(&ui.cfg, sid);
@@ -1488,15 +1515,15 @@ fn ensure_apps_loaded_unlocked() {
         return;
     }
     let apps = discover_installed_apps();
-    let cmb = APP_UI.with(|c| {
+    let cmbs = APP_UI.with(|c| {
         let mut g = c.try_borrow_mut().ok()?;
         let ui = g.as_mut()?;
         ui.installed_apps = apps.clone();
         ui.app_combo_entries = apps.clone();
         ui.apps_loaded = true;
-        Some(ui.cmb_app_list)
+        Some((ui.cmb_app_list, ui.cmb_shape_app_list))
     });
-    if let Some(cmb_app) = cmb {
+    if let Some((cmb_app, cmb_shape_app)) = cmbs {
         for (label, _) in &apps {
             let lw = wide(label);
             unsafe {
@@ -1506,13 +1533,20 @@ fn ensure_apps_loaded_unlocked() {
                     Some(WPARAM(0)),
                     Some(LPARAM(lw.as_ptr() as isize)),
                 );
+                SendMessageW(
+                    cmb_shape_app,
+                    CB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(lw.as_ptr() as isize)),
+                );
             }
         }
     }
     refresh_slots_listbox_unlocked();
+    refresh_shapes_listbox_unlocked();
 }
 
-fn select_or_insert_app_unlocked(exe: &str) -> usize {
+fn select_or_insert_app_for_unlocked(exe: &str, target_cmb: HWND) -> usize {
     let trimmed = exe.trim();
     if trimmed.is_empty() {
         return 0;
@@ -1532,7 +1566,13 @@ fn select_or_insert_app_unlocked(exe: &str) -> usize {
                     && e.eq_ignore_ascii_case(file_name))
         });
         if let Some(idx) = existing {
-            Some((ui.cmb_app_list, idx, None))
+            Some((
+                target_cmb,
+                ui.cmb_app_list,
+                ui.cmb_shape_app_list,
+                idx,
+                None,
+            ))
         } else {
             let label = format!(
                 "{} (custom)",
@@ -1541,25 +1581,301 @@ fn select_or_insert_app_unlocked(exe: &str) -> usize {
             let idx = ui.app_combo_entries.len();
             ui.app_combo_entries
                 .push((label.clone(), trimmed.to_string()));
-            Some((ui.cmb_app_list, idx, Some(label)))
+            Some((
+                target_cmb,
+                ui.cmb_app_list,
+                ui.cmb_shape_app_list,
+                idx,
+                Some(label),
+            ))
         }
     });
-    if let Some((cmb, idx, added)) = snap {
+    if let Some((cmb, c_app, s_app, idx, added)) = snap {
         if let Some(label) = added {
             let lw = wide(&label);
             unsafe {
-                SendMessageW(
-                    cmb,
-                    CB_ADDSTRING,
-                    Some(WPARAM(0)),
-                    Some(LPARAM(lw.as_ptr() as isize)),
-                );
+                for target in [c_app, s_app] {
+                    SendMessageW(
+                        target,
+                        CB_ADDSTRING,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(lw.as_ptr() as isize)),
+                    );
+                }
             }
         }
         set_sel(cmb, idx);
         idx
     } else {
         0
+    }
+}
+
+fn select_or_insert_app_unlocked(exe: &str) -> usize {
+    let cmb = APP_UI
+        .with(|c| {
+            c.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|u| u.cmb_app_list))
+        })
+        .unwrap_or_default();
+    select_or_insert_app_for_unlocked(exe, cmb)
+}
+
+fn refresh_shapes_listbox_unlocked() {
+    let snap = APP_UI.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let ui = g.as_ref()?;
+        let rows: Vec<String> = ShapeKind::ALL
+            .iter()
+            .map(|sh| {
+                format!(
+                    "{}\t→  {}",
+                    sh.display_name(),
+                    action_short_label(ui.cfg.shapes.actions.get(*sh), &ui.installed_apps)
+                )
+            })
+            .collect();
+        Some((ui.lst_shapes, ui.selected_shape, rows))
+    });
+    let Some((lst, sel, rows)) = snap else {
+        return;
+    };
+    unsafe {
+        SendMessageW(lst, LB_RESETCONTENT, None, None);
+        for r in &rows {
+            let w = wide(r);
+            SendMessageW(
+                lst,
+                LB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(w.as_ptr() as isize)),
+            );
+        }
+        SendMessageW(lst, LB_SETCURSEL, Some(WPARAM(sel)), Some(LPARAM(0)));
+    }
+}
+
+fn sync_shape_editor_ctrls_unlocked() {
+    let snap = APP_UI.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let ui = g.as_ref()?;
+        Some((
+            ui.active_page == 3,
+            get_sel(ui.cmb_shape_act_type),
+            ui.cmb_shape_hotkey,
+            ui.cmb_shape_app_list,
+            ui.ed_shape_url,
+        ))
+    });
+    let Some((on, ty, cmb_hk, cmb_app, ed_url)) = snap else {
+        return;
+    };
+    let sw = |v: bool| if v { SW_SHOW } else { SW_HIDE };
+    unsafe {
+        let _ = ShowWindow(cmb_hk, sw(on && ty == 5));
+        let _ = ShowWindow(cmb_app, sw(on && ty == 6));
+        let _ = ShowWindow(ed_url, sw(on && ty == 7));
+    }
+}
+
+fn load_shape_unlocked(shape_idx: usize) {
+    let snap = APP_UI.with(|c| {
+        let mut g = c.try_borrow_mut().ok()?;
+        let ui = g.as_mut()?;
+        let idx = shape_idx.min(ShapeKind::ALL.len() - 1);
+        ui.selected_shape = idx;
+        ui.loading_shape = true;
+        let shape = ShapeKind::ALL[idx];
+        Some((
+            ui.apps_loaded,
+            ui.cfg.shapes.actions.get(shape).clone(),
+            ui.cmb_shape_act_type,
+            ui.cmb_shape_hotkey,
+            ui.cmb_shape_app_list,
+            ui.ed_shape_url,
+        ))
+    });
+    let Some((apps_loaded, act, cmb_t, cmb_hk, cmb_app, ed_url)) = snap else {
+        return;
+    };
+    let (ty, hk, exe, url) = match act {
+        ActionConfig::None => (0, 0, String::new(), String::new()),
+        ActionConfig::ToggleMute => (1, 0, String::new(), String::new()),
+        ActionConfig::ToggleMicMute => (2, 0, String::new(), String::new()),
+        ActionConfig::MediaPlayPause => (3, 0, String::new(), String::new()),
+        ActionConfig::LockScreen => (4, 0, String::new(), String::new()),
+        ActionConfig::RunHotkey { preset } => (
+            5,
+            HotkeyPreset::ALL
+                .iter()
+                .position(|p| *p == preset)
+                .unwrap_or(0),
+            String::new(),
+            String::new(),
+        ),
+        ActionConfig::LaunchApp { exe, .. } => (6, 0, exe, String::new()),
+        ActionConfig::OpenUrl { url } => (7, 0, String::new(), url),
+    };
+    set_sel(cmb_t, ty);
+    set_sel(cmb_hk, hk);
+    if apps_loaded {
+        if ty == 6 {
+            select_or_insert_app_for_unlocked(&exe, cmb_app);
+        } else {
+            set_sel(cmb_app, 0);
+        }
+    }
+    set_txt(ed_url, &url);
+    APP_UI.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            if let Some(ui) = g.as_mut() {
+                ui.loading_shape = false;
+            }
+        }
+    });
+    sync_shape_editor_ctrls_unlocked();
+}
+
+fn commit_shape_unlocked(strict: bool, persist: bool) -> Result<(), String> {
+    let h = APP_UI.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let ui = g.as_ref()?;
+        if !strict && ui.loading_shape {
+            return None;
+        }
+        let shape = ShapeKind::ALL[ui.selected_shape.min(ShapeKind::ALL.len() - 1)];
+        Some((
+            ui.selected_shape,
+            ui.apps_loaded,
+            ui.cmb_shape_act_type,
+            ui.cmb_shape_hotkey,
+            ui.cmb_shape_app_list,
+            ui.app_combo_entries.clone(),
+            ui.cfg.shapes.actions.get(shape).clone(),
+            ui.ed_shape_url,
+            ui.ed_schemes,
+        ))
+    });
+    let Some((slot, apps_loaded, cmb_t, cmb_hk, cmb_app, entries, prev, ed_url, ed_schemes)) = h
+    else {
+        return Ok(());
+    };
+    if get_sel(cmb_t) == 6 && (!apps_loaded || entries.is_empty()) {
+        return Ok(());
+    }
+    let action = read_slot_action(cmb_t, cmb_hk, cmb_app, &entries, &prev, ed_url);
+    let check = match &action {
+        ActionConfig::LaunchApp { exe, args } => crate::config::validate_launch_target(exe, args),
+        ActionConfig::OpenUrl { url } => {
+            crate::config::validate_url_target(url, &extra_schemes_from_edit(ed_schemes))
+                .map(|_| ())
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = check {
+        return if strict { Err(e) } else { Ok(()) };
+    }
+    let shape = ShapeKind::ALL[slot.min(ShapeKind::ALL.len() - 1)];
+    let save_pair = APP_UI.with(|c| {
+        let mut g = c.try_borrow_mut().ok()?;
+        let ui = g.as_mut()?;
+        ui.cfg.shapes.actions.set(shape, action);
+        if persist {
+            Some((
+                Arc::clone(&ui.controller),
+                ui.cfg.clone(),
+                ui.callbacks.clone(),
+            ))
+        } else {
+            None
+        }
+    });
+    refresh_shapes_listbox_unlocked();
+    if let Some((ctrl, cfg, cbs)) = save_pair {
+        ctrl.save_config_quiet(cfg)?;
+        (cbs.on_saved)();
+        set_status_unlocked("Saved", 1);
+    }
+    Ok(())
+}
+
+fn draw_shape_glyph_hdc(hdc: HDC, shape: ShapeKind, cx: i32, cy: i32, r: i32, col: COLORREF) {
+    let pen_w = (r / 4).max(1);
+    unsafe {
+        let pen = CreatePen(PS_SOLID, pen_w, col);
+        let op = SelectObject(hdc, HGDIOBJ(pen.0));
+        let nb = GetStockObject(NULL_BRUSH);
+        let ob = SelectObject(hdc, nb);
+        let pt = |px: f32, py: f32| {
+            (
+                cx + (px * r as f32).round() as i32,
+                cy + (py * r as f32).round() as i32,
+            )
+        };
+        let poly = |pts: &[(f32, f32)]| {
+            if let Some(&(x0, y0)) = pts.first() {
+                let (ix, iy) = pt(x0, y0);
+                let _ = MoveToEx(hdc, ix, iy, None);
+                for &(px, py) in &pts[1..] {
+                    let (qx, qy) = pt(px, py);
+                    let _ = LineTo(hdc, qx, qy);
+                }
+            }
+        };
+        match shape {
+            ShapeKind::Circle => {
+                let _ = Ellipse(hdc, cx - r, cy - r, cx + r, cy + r);
+            }
+            ShapeKind::Square => poly(&[
+                (-0.8, -0.8),
+                (0.8, -0.8),
+                (0.8, 0.8),
+                (-0.8, 0.8),
+                (-0.8, -0.8),
+            ]),
+            ShapeKind::Triangle => poly(&[(0.0, -0.85), (0.9, 0.8), (-0.9, 0.8), (0.0, -0.85)]),
+            ShapeKind::Z => poly(&[(-0.8, -0.8), (0.8, -0.8), (-0.8, 0.8), (0.8, 0.8)]),
+            ShapeKind::W => poly(&[
+                (-0.95, -0.75),
+                (-0.48, 0.78),
+                (0.0, -0.1),
+                (0.48, 0.78),
+                (0.95, -0.75),
+            ]),
+            ShapeKind::N => poly(&[(-0.75, 0.82), (-0.75, -0.82), (0.75, 0.82), (0.75, -0.82)]),
+            ShapeKind::M => poly(&[
+                (-0.9, 0.8),
+                (-0.9, -0.8),
+                (0.0, 0.2),
+                (0.9, -0.8),
+                (0.9, 0.8),
+            ]),
+            ShapeKind::V => poly(&[(-0.8, -0.8), (0.0, 0.82), (0.8, -0.8)]),
+            ShapeKind::U => poly(&[
+                (-0.72, -0.8),
+                (-0.72, 0.2),
+                (-0.52, 0.65),
+                (0.0, 0.84),
+                (0.52, 0.65),
+                (0.72, 0.2),
+                (0.72, -0.8),
+            ]),
+            ShapeKind::S => poly(&[
+                (0.68, -0.68),
+                (0.2, -0.85),
+                (-0.45, -0.72),
+                (-0.65, -0.3),
+                (-0.15, 0.0),
+                (0.55, 0.25),
+                (0.65, 0.65),
+                (0.1, 0.86),
+                (-0.65, 0.68),
+            ]),
+        }
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        let _ = DeleteObject(HGDIOBJ(pen.0));
     }
 }
 
@@ -1867,13 +2183,26 @@ fn populate_controls_unlocked() {
     set_txt(ed_ex, &cfg.app.excluded_apps.join("\r\n"));
     set_txt(ed_sc, &cfg.recognition.allowed_url_schemes.join(", "));
     refresh_slots_listbox_unlocked();
+    refresh_shapes_listbox_unlocked();
     load_slot_unlocked(slot);
+    let sel_shape = APP_UI
+        .with(|c| {
+            c.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|u| u.selected_shape))
+        })
+        .unwrap_or(0);
+    load_shape_unlocked(sel_shape);
     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
 }
 
 fn save_all_unlocked() {
     if let Err(e) = commit_slot_unlocked(true, false) {
         set_status_unlocked(&format!("Corner shortcut: {e}"), 2);
+        return;
+    }
+    if let Err(e) = commit_shape_unlocked(true, false) {
+        set_status_unlocked(&format!("Shape shortcut: {e}"), 2);
         return;
     }
     let snap = APP_UI.with(|c| {
@@ -1970,6 +2299,17 @@ fn switch_page_unlocked(new_page: usize) {
         ensure_apps_loaded_unlocked();
         load_slot_unlocked(slot);
     }
+    if p == 3 {
+        ensure_apps_loaded_unlocked();
+        let sh = APP_UI
+            .with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|u| u.selected_shape))
+            })
+            .unwrap_or(0);
+        load_shape_unlocked(sh);
+    }
     unsafe {
         SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), Some(LPARAM(0)));
     }
@@ -1980,6 +2320,7 @@ fn switch_page_unlocked(new_page: usize) {
         }
     }
     sync_corner_editor_ctrls_unlocked();
+    sync_shape_editor_ctrls_unlocked();
     unsafe {
         SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), Some(LPARAM(0)));
         let _ = RedrawWindow(
@@ -2292,8 +2633,29 @@ fn draw_nav_icon(_hdc: HDC, idx: usize, x: i32, y: i32, d: u32, col: COLORREF) {
                 );
             }
         }
-        // Zones (touchpad outline)
+        // Shapes (circle + triangle outline)
         3 => {
+            stroke_circle_aa(ox + f(5.2), oy + f(5.2), f(3.5), sw, col);
+            stroke_line_aa(
+                ox + f(9.8),
+                oy + f(6.4),
+                ox + f(13.6),
+                oy + f(12.8),
+                sw,
+                col,
+            );
+            stroke_line_aa(
+                ox + f(13.6),
+                oy + f(12.8),
+                ox + f(6.0),
+                oy + f(12.8),
+                sw,
+                col,
+            );
+            stroke_line_aa(ox + f(6.0), oy + f(12.8), ox + f(9.8), oy + f(6.4), sw, col);
+        }
+        // Zones (touchpad outline)
+        4 => {
             stroke_round_rect_aa(
                 ox + f(1.2),
                 oy + f(2.2),
@@ -2313,7 +2675,7 @@ fn draw_nav_icon(_hdc: HDC, idx: usize, x: i32, y: i32, d: u32, col: COLORREF) {
             );
         }
         // Advanced (vertical tune bars)
-        4 => {
+        5 => {
             for (lx, ky) in [(3.0, 5.0), (7.5, 10.0), (12.0, 6.2)] {
                 stroke_line_aa(ox + f(lx), oy + f(1.8), ox + f(lx), oy + f(13.2), sw, col);
                 fill_circle_aa(ox + f(lx), oy + f(ky), f(2.2), COL_BG_SIDEBAR);
@@ -2321,7 +2683,7 @@ fn draw_nav_icon(_hdc: HDC, idx: usize, x: i32, y: i32, d: u32, col: COLORREF) {
             }
         }
         // Privacy (shield)
-        5 => {
+        6 => {
             let pts = [
                 (7.5, 1.2),
                 (13.2, 3.3),
@@ -2523,6 +2885,8 @@ fn slider_spec(id: SliderId) -> (f32, f32, f32) {
         SliderId::TapInterval => (100.0, 1200.0, 10.0),
         SliderId::TapDrift => (1.0, 15.0, 1.0),
         SliderId::Debounce => (0.0, 5000.0, 25.0),
+        SliderId::ShapeMinSize => (10.0, 60.0, 1.0),
+        SliderId::ShapeConfidence => (50.0, 95.0, 1.0),
     }
 }
 
@@ -2548,6 +2912,8 @@ fn slider_value(cfg: &EdgeTapConfig, id: SliderId) -> f32 {
         SliderId::TapInterval => cfg.recognition.tap_interval_ms as f32,
         SliderId::TapDrift => cfg.recognition.tap_max_drift_ratio * 100.0,
         SliderId::Debounce => cfg.recognition.action_debounce_ms as f32,
+        SliderId::ShapeMinSize => cfg.shapes.min_size_ratio * 100.0,
+        SliderId::ShapeConfidence => cfg.shapes.min_confidence * 100.0,
     }
 }
 
@@ -2597,6 +2963,8 @@ fn apply_slider_ratio(cfg: &mut EdgeTapConfig, id: SliderId, ratio: f32) {
         SliderId::Debounce => {
             cfg.recognition.action_debounce_ms = (snapped.round() as u64).min(5000);
         }
+        SliderId::ShapeMinSize => cfg.shapes.min_size_ratio = snapped.round() / 100.0,
+        SliderId::ShapeConfidence => cfg.shapes.min_confidence = snapped.round() / 100.0,
     }
 }
 
@@ -2616,7 +2984,9 @@ fn slider_value_text(cfg: &EdgeTapConfig, id: SliderId) -> String {
         | SliderId::ZoneCornerW
         | SliderId::ZoneCornerH
         | SliderId::Deadzone
-        | SliderId::TapDrift => format!("{:.0}%", slider_value(cfg, id).round()),
+        | SliderId::TapDrift
+        | SliderId::ShapeMinSize
+        | SliderId::ShapeConfidence => format!("{:.0}%", slider_value(cfg, id).round()),
         SliderId::VolHz | SliderId::BriHz => format!("{:.0} Hz", slider_value(cfg, id).round()),
         SliderId::TapDuration | SliderId::TapInterval | SliderId::Debounce => {
             format!("{:.0} ms", slider_value(cfg, id).round())
@@ -3769,8 +4139,212 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 rc: sv,
             });
         }
-        // ===== PAGE 3: ZONES =====
+        // ===== PAGE 3: SHAPES =====
         3 => {
+            let trig_hint = match ui.cfg.app.activation_modifier {
+                ActivationModifier::Alt => "Hold Alt and draw a shape on the touchpad center",
+                ActivationModifier::Ctrl => "Hold Ctrl and draw a shape on the touchpad center",
+                ActivationModifier::Shift => "Hold Shift and draw a shape on the touchpad center",
+                ActivationModifier::None => "Draw a shape on the touchpad center to trigger",
+            };
+            toggle_row(
+                &mut hits,
+                64,
+                50,
+                "Shape gestures",
+                Some(trig_hint),
+                HitId::ToggleShapesEnabled,
+            );
+            let sc = row_card(122, 58, 0.0);
+            draw_slider(
+                hdc,
+                ui,
+                &mut hits,
+                &mut slider_tracks,
+                col2_rect(sc, 0, 9, 40),
+                "Min size",
+                SliderId::ShapeMinSize,
+                COL_TEXT_PRIMARY,
+            );
+            draw_slider(
+                hdc,
+                ui,
+                &mut hits,
+                &mut slider_tracks,
+                col2_rect(sc, 1, 9, 40),
+                "Match strictness",
+                SliderId::ShapeConfidence,
+                COL_TEXT_PRIMARY,
+            );
+            row_card(188, 216, 0.0); // 8px top/bottom, 12px left/right inset around 200px (10×20) listbox
+            let r1 = row_card(416, 50, 0.0);
+            let shape_name =
+                ShapeKind::ALL[ui.selected_shape.min(ShapeKind::ALL.len() - 1)].display_name();
+            draw_text(
+                hdc,
+                &format!("Shape {shape_name}"),
+                RECT {
+                    left: r1.left + s(18),
+                    top: r1.top,
+                    right: r1.left + s(126),
+                    bottom: r1.bottom,
+                },
+                ui.font_row,
+                COL_TEXT_PRIMARY,
+                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+            );
+
+            let ty = get_sel(ui.cmb_shape_act_type);
+            let r2 = row_card(474, 84, 0.0);
+            match ty {
+                5 => {
+                    draw_text(
+                        hdc,
+                        "Shortcut",
+                        RECT {
+                            left: r2.left + s(18),
+                            top: r2.top + s(12),
+                            right: r2.left + s(126),
+                            bottom: r2.top + s(40),
+                        },
+                        ui.font_row,
+                        COL_TEXT_PRIMARY,
+                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    );
+                    draw_text(
+                        hdc,
+                        "Updates immediately when you choose a shortcut.",
+                        RECT {
+                            left: r2.left + s(18),
+                            top: r2.top + s(50),
+                            right: r2.right - s(18),
+                            bottom: r2.bottom - s(10),
+                        },
+                        ui.font_sub,
+                        COL_TEXT_SEC,
+                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    );
+                }
+                6 => {
+                    draw_text(
+                        hdc,
+                        "Pick an app",
+                        RECT {
+                            left: r2.left + s(18),
+                            top: r2.top + s(12),
+                            right: r2.left + s(126),
+                            bottom: r2.top + s(40),
+                        },
+                        ui.font_row,
+                        COL_TEXT_PRIMARY,
+                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    );
+                    let brc = RECT {
+                        left: r2.right - s(126),
+                        top: r2.top + s(11),
+                        right: r2.right - s(18),
+                        bottom: r2.top + s(43),
+                    };
+                    draw_pill_button(
+                        hdc,
+                        ui,
+                        brc,
+                        "Other app…",
+                        false,
+                        false,
+                        HitId::BtnBrowseShapeApp,
+                    );
+                    hits.push(HitZone {
+                        id: HitId::BtnBrowseShapeApp,
+                        rc: brc,
+                    });
+                    let cur = ui
+                        .app_combo_entries
+                        .get(get_sel(ui.cmb_shape_app_list))
+                        .map(|(l, _)| l.as_str())
+                        .unwrap_or("Pick an app above");
+                    draw_text(
+                        hdc,
+                        &format!(
+                            "Selected: {cur} · includes Store apps like Spotify, Chrome, VS Code"
+                        ),
+                        RECT {
+                            left: r2.left + s(18),
+                            top: r2.top + s(50),
+                            right: r2.right - s(18),
+                            bottom: r2.bottom - s(10),
+                        },
+                        ui.font_sub,
+                        COL_TEXT_SEC,
+                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                    );
+                }
+                7 => {
+                    draw_text(
+                        hdc,
+                        "Website",
+                        RECT {
+                            left: r2.left + s(18),
+                            top: r2.top + s(12),
+                            right: r2.left + s(126),
+                            bottom: r2.top + s(40),
+                        },
+                        ui.font_row,
+                        COL_TEXT_PRIMARY,
+                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    );
+                    draw_text(
+                        hdc,
+                        "Type a site like youtube.com — https:// is added automatically.",
+                        RECT {
+                            left: r2.left + s(18),
+                            top: r2.top + s(50),
+                            right: r2.right - s(18),
+                            bottom: r2.bottom - s(10),
+                        },
+                        ui.font_sub,
+                        COL_TEXT_SEC,
+                        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+                    );
+                }
+                _ => {
+                    draw_text(
+                        hdc,
+                        "Choose Open an App, Open a Website, or Keyboard Shortcut above.",
+                        r2,
+                        ui.font_sub,
+                        COL_TEXT_MUTED,
+                        DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+                    );
+                }
+            }
+            draw_text(
+                hdc,
+                "Draw patterns in one smooth stroke and lift. Stroke paths are never saved or logged.",
+                RECT {
+                    left: cl,
+                    top: cy(572),
+                    right: cl + cw - s(116),
+                    bottom: cy(606),
+                },
+                ui.font_sub,
+                COL_TEXT_MUTED,
+                DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+            );
+            let sv = RECT {
+                left: cl + cw - s(104),
+                top: cy(572),
+                right: cl + cw,
+                bottom: cy(606),
+            };
+            draw_pill_button(hdc, ui, sv, "Save", true, false, HitId::BtnSave);
+            hits.push(HitZone {
+                id: HitId::BtnSave,
+                rc: sv,
+            });
+        }
+        // ===== PAGE 4: ZONES =====
+        4 => {
             let pz_card = row_card(70, 266, 0.0);
             let pw = (cw - s(140)).clamp(s(380), s(640));
             let pl = pz_card.left + (cw - pw) / 2;
@@ -3843,8 +4417,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 rc: sv,
             });
         }
-        // ===== PAGE 4: ADVANCED =====
-        4 => {
+        // ===== PAGE 5: ADVANCED =====
+        5 => {
             section_hdr(62, "Detection & backends");
             let c1 = row_card(84, 148, 0.0);
             let half = (cw - s(36 + 16)) / 2;
@@ -4138,8 +4712,8 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 rc: sv,
             });
         }
-        // ===== PAGE 5: PRIVACY =====
-        5 => {
+        // ===== PAGE 6: PRIVACY =====
+        6 => {
             section_hdr(72, "What stays here");
             draw_text(
                 hdc,
@@ -4216,7 +4790,7 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
                 HitId::BtnDiag,
             );
         }
-        // ===== PAGE 6: ABOUT =====
+        // ===== PAGE 7: ABOUT =====
         _ => {
             section_hdr(72, "EdgeTap");
             let up_status = ui.controller.update_status();
@@ -4516,6 +5090,29 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
                 }
             }
         }
+        HitId::ToggleShapesEnabled => {
+            quick_save_cfg("Saved", |c| {
+                c.shapes.enabled = !c.shapes.enabled;
+            });
+        }
+        HitId::BtnBrowseShapeApp => {
+            if let Some(chosen) = pick_executable(hwnd) {
+                if let Err(e) = crate::config::validate_launch_target(&chosen, &[]) {
+                    set_status_unlocked(&e, 2);
+                } else {
+                    ensure_apps_loaded_unlocked();
+                    let cmb = APP_UI
+                        .with(|c| {
+                            c.try_borrow()
+                                .ok()
+                                .and_then(|g| g.as_ref().map(|u| u.cmb_shape_app_list))
+                        })
+                        .unwrap_or_default();
+                    select_or_insert_app_for_unlocked(&chosen, cmb);
+                    let _ = commit_shape_unlocked(false, true);
+                }
+            }
+        }
         HitId::ToggleDxva2 => {
             quick_save_cfg("Saved", |c| {
                 c.brightness.allow_dxva2_external = !c.brightness.allow_dxva2_external;
@@ -4642,8 +5239,9 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
                     cfg.extra_edges = def.extra_edges;
                 }
                 2 => cfg.actions = def.actions,
-                3 => cfg.zones = def.zones,
-                4 => {
+                3 => cfg.shapes = def.shapes,
+                4 => cfg.zones = def.zones,
+                5 => {
                     cfg.app.input_mode = def.app.input_mode;
                     cfg.app.pause_hotkey = def.app.pause_hotkey;
                     cfg.app.allow_screen_edge_auto_fallback =
@@ -4655,7 +5253,7 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
                     cfg.brightness.update_hz = def.brightness.update_hz;
                     cfg.recognition = def.recognition;
                 }
-                5 => cfg.app.enable_logging = def.app.enable_logging,
+                6 => cfg.app.enable_logging = def.app.enable_logging,
                 _ => cfg.app.check_updates = def.app.check_updates,
             }
             match ctrl.save_and_reload_config(cfg.clone()) {
@@ -6000,19 +6598,134 @@ unsafe extern "system" fn app_wnd_proc(
             LRESULT(0)
         }
         WM_MEASUREITEM => {
-            if wparam.0 == ID_LST_SLOTS && lparam.0 != 0 {
+            if (wparam.0 == ID_LST_SLOTS || wparam.0 == ID_LST_SHAPES) && lparam.0 != 0 {
                 let dpi = APP_UI
                     .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|u| u.dpi)))
                     .unwrap_or(96);
+                let row_h = if wparam.0 == ID_LST_SHAPES { 20 } else { 22 };
                 unsafe {
                     let mis = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
-                    mis.itemHeight = scale_dpi(22, dpi).max(20) as u32;
+                    mis.itemHeight = scale_dpi(row_h, dpi).max(18) as u32;
                 }
                 return LRESULT(1);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_DRAWITEM => {
+            if wparam.0 == ID_LST_SHAPES && lparam.0 != 0 {
+                let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+                let snap = APP_UI.with(|c| {
+                    let g = c.try_borrow().ok()?;
+                    let ui = g.as_ref()?;
+                    Some((
+                        ui.dpi,
+                        ui.font_row,
+                        ui.font_row_bold,
+                        ui.br_card,
+                        ui.lst_shapes,
+                    ))
+                });
+                if let Some((dpi, font_row, font_bold, br_card, lst)) = snap {
+                    let hdc = dis.hDC;
+                    let rc = dis.rcItem;
+                    let selected = (dis.itemState.0 & ODS_SELECTED) != 0;
+                    unsafe {
+                        let bg = if selected {
+                            CreateSolidBrush(COL_LIST_SEL_BG)
+                        } else {
+                            br_card
+                        };
+                        FillRect(hdc, &rc, bg);
+                        if selected {
+                            let _ = DeleteObject(HGDIOBJ(bg.0));
+                            let bar = RECT {
+                                left: rc.left,
+                                top: rc.top + scale_dpi(2, dpi),
+                                right: rc.left + scale_dpi(3, dpi),
+                                bottom: rc.bottom - scale_dpi(2, dpi),
+                            };
+                            let br_bar = CreateSolidBrush(COL_ACCENT);
+                            FillRect(hdc, &bar, br_bar);
+                            let _ = DeleteObject(HGDIOBJ(br_bar.0));
+                        }
+                        if dis.itemID != u32::MAX {
+                            if let Some(&shape) = ShapeKind::ALL.get(dis.itemID as usize) {
+                                let glyph_col = if selected {
+                                    COL_ACCENT_HOVER
+                                } else {
+                                    COL_ACCENT
+                                };
+                                draw_shape_glyph_hdc(
+                                    hdc,
+                                    shape,
+                                    rc.left + scale_dpi(20, dpi),
+                                    (rc.top + rc.bottom) / 2,
+                                    scale_dpi(6, dpi).max(5),
+                                    glyph_col,
+                                );
+                            }
+                            let len = SendMessageW(
+                                lst,
+                                LB_GETTEXTLEN,
+                                Some(WPARAM(dis.itemID as usize)),
+                                None,
+                            )
+                            .0;
+                            if len > 0 {
+                                let mut buf = vec![0u16; (len + 1) as usize];
+                                let got = SendMessageW(
+                                    lst,
+                                    LB_GETTEXT,
+                                    Some(WPARAM(dis.itemID as usize)),
+                                    Some(LPARAM(buf.as_mut_ptr() as isize)),
+                                )
+                                .0;
+                                if got > 0 {
+                                    let text = String::from_utf16_lossy(&buf[..got as usize]);
+                                    let mut parts = text.splitn(2, '\t');
+                                    let col0 = parts.next().unwrap_or("");
+                                    let col1 = parts.next().unwrap_or("");
+                                    let flags = DT_LEFT.0
+                                        | DT_VCENTER.0
+                                        | DT_SINGLELINE.0
+                                        | DT_END_ELLIPSIS.0;
+                                    draw_text(
+                                        hdc,
+                                        col0,
+                                        RECT {
+                                            left: rc.left + scale_dpi(38, dpi),
+                                            top: rc.top,
+                                            right: rc.left + scale_dpi(136, dpi),
+                                            bottom: rc.bottom,
+                                        },
+                                        if selected { font_bold } else { font_row },
+                                        COL_TEXT_PRIMARY,
+                                        flags,
+                                    );
+                                    draw_text(
+                                        hdc,
+                                        col1,
+                                        RECT {
+                                            left: rc.left + scale_dpi(142, dpi),
+                                            top: rc.top,
+                                            right: rc.right - scale_dpi(8, dpi),
+                                            bottom: rc.bottom,
+                                        },
+                                        if selected { font_bold } else { font_row },
+                                        if selected {
+                                            COL_ACCENT_HOVER
+                                        } else {
+                                            COL_TEXT_PRIMARY
+                                        },
+                                        flags,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                return LRESULT(1);
+            }
             if wparam.0 == ID_LST_SLOTS && lparam.0 != 0 {
                 let dis = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
                 let snap = APP_UI.with(|c| {
@@ -6138,7 +6851,7 @@ unsafe extern "system" fn app_wnd_proc(
             let brush = APP_UI.with(|c| {
                 let g = c.try_borrow().ok()?;
                 let ui = g.as_ref()?;
-                if msg == WM_CTLCOLORLISTBOX && ctrl == ui.lst_slots {
+                if msg == WM_CTLCOLORLISTBOX && (ctrl == ui.lst_slots || ctrl == ui.lst_shapes) {
                     unsafe {
                         SetBkColor(hdc, COL_CARD_BG);
                         SetTextColor(hdc, COL_TEXT_PRIMARY);
@@ -6305,6 +7018,65 @@ unsafe extern "system" fn app_wnd_proc(
             }
             if id == ID_ED_URL && code == EN_CHANGE {
                 let _ = commit_slot_unlocked(false, false);
+                return LRESULT(0);
+            }
+            if id == ID_LST_SHAPES && code == LBN_SELCHANGE {
+                let snap = APP_UI.with(|c| {
+                    let g = c.try_borrow().ok()?;
+                    let ui = g.as_ref()?;
+                    let cur = unsafe { SendMessageW(ui.lst_shapes, LB_GETCURSEL, None, None) }.0;
+                    if cur >= 0 {
+                        Some((ui.lst_shapes, ui.selected_shape, cur as usize))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((lst, prev_idx, idx)) = snap {
+                    if idx != prev_idx {
+                        if let Err(e) = commit_shape_unlocked(true, true) {
+                            unsafe {
+                                SendMessageW(
+                                    lst,
+                                    LB_SETCURSEL,
+                                    Some(WPARAM(prev_idx)),
+                                    Some(LPARAM(0)),
+                                );
+                            }
+                            set_status_unlocked(&format!("Fix this shape shortcut first: {e}"), 2);
+                            return LRESULT(0);
+                        }
+                        load_shape_unlocked(idx);
+                        unsafe {
+                            SendMessageW(lst, LB_SETCURSEL, Some(WPARAM(idx)), Some(LPARAM(0)));
+                        }
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                    }
+                }
+                return LRESULT(0);
+            }
+            if id == ID_CMB_SHAPE_ACT_TYPE && code == CBN_SELCHANGE {
+                let ty = APP_UI
+                    .with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|u| get_sel(u.cmb_shape_act_type)))
+                    })
+                    .unwrap_or(0);
+                if ty == 6 {
+                    ensure_apps_loaded_unlocked();
+                }
+                sync_shape_editor_ctrls_unlocked();
+                let _ = commit_shape_unlocked(false, true);
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                return LRESULT(0);
+            }
+            if matches!(id, ID_CMB_SHAPE_HOTKEY | ID_CMB_SHAPE_APP_LIST) && code == CBN_SELCHANGE {
+                let _ = commit_shape_unlocked(false, true);
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+                return LRESULT(0);
+            }
+            if id == ID_ED_SHAPE_URL && code == EN_CHANGE {
+                let _ = commit_shape_unlocked(false, false);
                 return LRESULT(0);
             }
             LRESULT(0)
@@ -6577,8 +7349,111 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
         Some(p2),
     );
 
-    // Page 4: Advanced controls
-    let p4 = &mut pages[4];
+    // Page 3: Shapes controls (8px top/bottom, 12px left/right inset around 200px = 10×20 listbox)
+    let p3 = &mut pages[3];
+    let lst_shapes = mk_r(
+        hwnd,
+        dpi,
+        "LISTBOX",
+        "",
+        hid | WS_TABSTOP.0 | LBS_NOTIFY as u32 | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
+        LayoutRule::Stretch {
+            off_l: 12,
+            off_r: 12,
+            y: 196,
+            h: 200,
+        },
+        ID_LST_SHAPES,
+        font_row,
+        Some(p3),
+    );
+    unsafe {
+        SendMessageW(
+            lst_shapes,
+            LB_SETITEMHEIGHT,
+            Some(WPARAM(0)),
+            Some(LPARAM(scale_dpi(20, dpi).max(18) as isize)),
+        );
+    }
+    let cmb_shape_act_type = mk_r(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        cmb_st,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 18,
+            y: 428,
+            h: 240,
+        },
+        ID_CMB_SHAPE_ACT_TYPE,
+        font_row,
+        Some(p3),
+    );
+    add_combo_items(cmb_shape_act_type, &ACT_TYPE_LABELS);
+    let cmb_shape_hotkey = mk_r(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        cmb_st,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 18,
+            y: 486,
+            h: 260,
+        },
+        ID_CMB_SHAPE_HOTKEY,
+        font_row,
+        Some(p3),
+    );
+    for p in HotkeyPreset::ALL {
+        let lw = wide(hotkey_label(p));
+        unsafe {
+            SendMessageW(
+                cmb_shape_hotkey,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(lw.as_ptr() as isize)),
+            );
+        }
+    }
+    let cmb_shape_app_list = mk_r(
+        hwnd,
+        dpi,
+        "COMBOBOX",
+        "",
+        cmb_st,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 138,
+            y: 486,
+            h: 300,
+        },
+        ID_CMB_SHAPE_APP_LIST,
+        font_row,
+        Some(p3),
+    );
+    let ed_shape_url = mk_r(
+        hwnd,
+        dpi,
+        "EDIT",
+        "",
+        ed_st,
+        LayoutRule::Stretch {
+            off_l: 132,
+            off_r: 18,
+            y: 486,
+            h: 28,
+        },
+        ID_ED_SHAPE_URL,
+        font_row,
+        Some(p3),
+    );
+
+    // Page 5: Advanced controls
+    let p4 = &mut pages[5];
     let cmb_mode = mk_r(
         hwnd,
         dpi,
@@ -6700,6 +7575,8 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             autostart: is_autostart_enabled(),
             selected_slot: 0,
             loading_slot: false,
+            selected_shape: 0,
+            loading_shape: false,
             apps_loaded: false,
             installed_apps: Vec::new(),
             app_combo_entries: Vec::new(),
@@ -6726,6 +7603,11 @@ pub fn open_or_focus(controller: &Arc<AppController>, icon: HICON, callbacks: Ui
             cmb_hotkey,
             cmb_app_list,
             ed_url,
+            lst_shapes,
+            cmb_shape_act_type,
+            cmb_shape_hotkey,
+            cmb_shape_app_list,
+            ed_shape_url,
             cmb_mode,
             cmb_pause_hk,
             cmb_bri_backend,

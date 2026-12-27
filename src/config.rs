@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::events::{Corner, TapCount};
+use crate::events::{Corner, ShapeKind, TapCount};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const MIN_ZONE_RATIO: f32 = 0.03;
@@ -557,6 +557,73 @@ impl ActionsSection {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShapeActions {
+    pub circle: ActionConfig,
+    pub square: ActionConfig,
+    pub triangle: ActionConfig,
+    pub z: ActionConfig,
+    pub w: ActionConfig,
+    pub n: ActionConfig,
+    pub m: ActionConfig,
+    pub v: ActionConfig,
+    pub u: ActionConfig,
+    pub s: ActionConfig,
+}
+
+impl ShapeActions {
+    pub fn get(&self, shape: ShapeKind) -> &ActionConfig {
+        match shape {
+            ShapeKind::Circle => &self.circle,
+            ShapeKind::Square => &self.square,
+            ShapeKind::Triangle => &self.triangle,
+            ShapeKind::Z => &self.z,
+            ShapeKind::W => &self.w,
+            ShapeKind::N => &self.n,
+            ShapeKind::M => &self.m,
+            ShapeKind::V => &self.v,
+            ShapeKind::U => &self.u,
+            ShapeKind::S => &self.s,
+        }
+    }
+
+    pub fn set(&mut self, shape: ShapeKind, action: ActionConfig) {
+        match shape {
+            ShapeKind::Circle => self.circle = action,
+            ShapeKind::Square => self.square = action,
+            ShapeKind::Triangle => self.triangle = action,
+            ShapeKind::Z => self.z = action,
+            ShapeKind::W => self.w = action,
+            ShapeKind::N => self.n = action,
+            ShapeKind::M => self.m = action,
+            ShapeKind::V => self.v = action,
+            ShapeKind::U => self.u = action,
+            ShapeKind::S => self.s = action,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShapesSection {
+    pub enabled: bool,
+    pub min_size_ratio: f32,
+    pub min_confidence: f32,
+    pub actions: ShapeActions,
+}
+
+impl Default for ShapesSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_size_ratio: 0.18,
+            min_confidence: 0.72,
+            actions: ShapeActions::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EdgeTapConfig {
@@ -568,6 +635,7 @@ pub struct EdgeTapConfig {
     pub brightness: BrightnessSection,
     pub recognition: RecognitionSection,
     pub actions: ActionsSection,
+    pub shapes: ShapesSection,
 }
 
 impl Default for EdgeTapConfig {
@@ -581,6 +649,7 @@ impl Default for EdgeTapConfig {
             brightness: BrightnessSection::default(),
             recognition: RecognitionSection::default(),
             actions: ActionsSection::default(),
+            shapes: ShapesSection::default(),
         }
     }
 }
@@ -842,6 +911,33 @@ impl EdgeTapConfig {
                     &extra_schemes,
                 );
             }
+        }
+
+        // Validate shape gesture settings and every bound shape action
+        if !self.shapes.min_size_ratio.is_finite()
+            || !(0.10..=0.60).contains(&self.shapes.min_size_ratio)
+        {
+            issues.push(ValidationIssue {
+                key: "shapes.min_size_ratio".to_string(),
+                message: "must be between 0.10 and 0.60".to_string(),
+            });
+        }
+        if !self.shapes.min_confidence.is_finite()
+            || !(0.50..=0.95).contains(&self.shapes.min_confidence)
+        {
+            issues.push(ValidationIssue {
+                key: "shapes.min_confidence".to_string(),
+                message: "must be between 0.50 and 0.95".to_string(),
+            });
+        }
+        for shape in ShapeKind::ALL {
+            let key = format!("shapes.actions.{}", shape.label());
+            validate_action(
+                &mut issues,
+                &key,
+                self.shapes.actions.get(shape),
+                &extra_schemes,
+            );
         }
 
         issues

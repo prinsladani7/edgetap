@@ -263,6 +263,67 @@ pub enum TapCount {
     Triple,
 }
 
+/// Drawn single-finger shape patterns recognized on the touchpad surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    Circle,
+    Square,
+    Triangle,
+    Z,
+    W,
+    N,
+    M,
+    V,
+    U,
+    S,
+}
+
+impl ShapeKind {
+    pub const ALL: [Self; 10] = [
+        Self::Circle,
+        Self::Square,
+        Self::Triangle,
+        Self::Z,
+        Self::W,
+        Self::N,
+        Self::M,
+        Self::V,
+        Self::U,
+        Self::S,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Circle => "circle",
+            Self::Square => "square",
+            Self::Triangle => "triangle",
+            Self::Z => "z",
+            Self::W => "w",
+            Self::N => "n",
+            Self::M => "m",
+            Self::V => "v",
+            Self::U => "u",
+            Self::S => "s",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Circle => "Circle",
+            Self::Square => "Square",
+            Self::Triangle => "Triangle",
+            Self::Z => "Z",
+            Self::W => "W",
+            Self::N => "N",
+            Self::M => "M",
+            Self::V => "V",
+            Self::U => "U",
+            Self::S => "S",
+        }
+    }
+}
+
 /// Snapshot of current system levels supplied at gesture begin so deltas
 /// are always computed relative to the latched baseline (zero rounding drift).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -302,6 +363,11 @@ pub enum GestureCommand {
     CornerTap {
         corner: Corner,
         tap_count: TapCount,
+        timestamp_ms: u64,
+    },
+    ShapeDrawn {
+        shape: ShapeKind,
+        score: f32,
         timestamp_ms: u64,
     },
     /// Informational state transition for diagnostics (never persisted as raw touch paths).

@@ -30,12 +30,8 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated & live checks run (`v0.24.0`):
-- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`42/42`, incl. new `parses_github_release_preferring_edgetap_exe`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Extracted embedded `256×256`, `48×48`, and `32×32` icons from `dist\EdgeTap.exe` and inspected visually: smooth rounded squircle dark tile with light-blue rim & touchpad strips: **PASS**
-- Live double-click E2E tests of `dist\EdgeTap.exe` (zero CLI flags):
-  - **Click 1 (auto-upgrade `0.23.0` → `0.24.0`):** silently upgraded `D:\dm3\EdgeTap` (`DisplayVersion=0.24.0`, `config.toml` SHA-256 preserved `07820353...F31`, Desktop & Start Menu shortcuts intact, fixed `taskkill` self-kill bug via `PID ne <self_pid>`) and opened EdgeTap Settings: **PASS**
-  - **Click 2 (cold reopen):** launched EdgeTap Settings with zero wizard (`EXIT=0`, `VISIBLE=True`): **PASS**
-  - **Click 3 (reopen while running in tray):** signaled running background instance (`EdgeTapAppWindowV9` `0 -> 3408438`, `VISIBLE=True`, zero error popup): **PASS**
-  - Live idle footprint after closing Settings (`PID 14760`): `0.31 MB` WS trimmed / `2.61 MB` private / `0.0 ms` CPU delta (5s) / `7` threads / `184` handles: **PASS**
-- Clean fresh-machine (zero prior EdgeTap install) double-click test & Explorer Large-Icons thumbnail visual check: **NOT VERIFIED** (tested upgrade path on `D:\dm3\EdgeTap` and extracted `256×256` icon resource directly; did not wipe user's live install).
+Additional automated & live checks run (`v0.25.0`):
+- `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`45/45`, incl. all 10 shapes forward & reversed, straight-line/tiny-jitter rejection, and `GestureEngine` center-zone stroke/multi-contact-cancel/disabled integration tests), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
+- 144-DPI visual inspection (`General`, `Shapes` showing all 10 light-blue miniature glyphs + `Min size 18%` + `Match strictness 72%` + bound actions, `Zones`, `Advanced`, `About`): confirmed 8-page sidebar spacing, zero overlaps/clipping, and integer `%` readouts: **PASS**
+- Live `D:\dm3\EdgeTap` upgrade via `EdgeTap.exe --silent --install-dir D:\dm3\EdgeTap` (`DisplayVersion=0.25.0`, user `config.toml` SHA-256 unchanged `07820353...F31`, installed `edgetap.exe` SHA-256 matched `checksums.txt`, `PID 15164`: `0.79 MB` WS trimmed / `1.94 MB` private / `0.0 ms` CPU delta over 5s / `7` threads / `165` handles): **PASS**
+- Real human finger drawings of `Circle`/`Square`/`Triangle`/`Z`/`W`/`N`/`M`/`V`/`U`/`S` on a physical laptop touchpad and interactive clicks on the `Shapes` editor dropdowns: **NOT VERIFIED** (synthetic tests verify all 10 patterns forward & reversed through `GestureEngine`).

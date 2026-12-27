@@ -851,3 +851,98 @@ fn decode_ptp_frame_handles_seen_exceeding_expected_without_underflow() {
     );
     assert!(out.is_empty());
 }
+
+#[test]
+fn drawn_shapes_in_center_emit_shape_drawn_and_respect_cancels() {
+    use edgetap::events::ShapeKind;
+
+    let cfg = EdgeTapConfig::default();
+    let mut engine = GestureEngine::new(cfg.clone(), false);
+    let s = snap(50.0, 50.0);
+
+    // Draw a Z pattern starting in touchpad center (0.28,0.24 -> 0.72,0.24 -> 0.28,0.76 -> 0.72,0.76).
+    let z_corners = [(0.28, 0.24), (0.72, 0.24), (0.28, 0.76), (0.72, 0.76)];
+    let mut z_pts = Vec::new();
+    for w in z_corners.windows(2) {
+        for i in 0..6 {
+            let t = i as f32 / 6.0;
+            z_pts.push((
+                w[0].0 + (w[1].0 - w[0].0) * t,
+                w[0].1 + (w[1].1 - w[0].1) * t,
+            ));
+        }
+    }
+    z_pts.push(*z_corners.last().unwrap());
+
+    let mut ts = 100u64;
+    engine.on_event(
+        contact(0, z_pts[0].0, z_pts[0].1, ContactPhase::Down, 1, ts),
+        s,
+    );
+    for &(x, y) in &z_pts[1..z_pts.len() - 1] {
+        ts += 20;
+        engine.on_event(contact(0, x, y, ContactPhase::Move, 1, ts), s);
+    }
+    ts += 20;
+    let last = *z_pts.last().unwrap();
+    let cmds = engine.on_event(contact(0, last.0, last.1, ContactPhase::Up, 1, ts), s);
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            GestureCommand::ShapeDrawn {
+                shape: ShapeKind::Z,
+                ..
+            }
+        )),
+        "expected ShapeDrawn(Z), got {cmds:?}"
+    );
+
+    // Second contact cancels in-flight shape stroke cleanly.
+    ts = 1000;
+    engine.on_event(
+        contact(1, z_pts[0].0, z_pts[0].1, ContactPhase::Down, 1, ts),
+        s,
+    );
+    ts += 20;
+    engine.on_event(
+        contact(1, z_pts[2].0, z_pts[2].1, ContactPhase::Move, 1, ts),
+        s,
+    );
+    ts += 10;
+    engine.on_event(
+        InputEvent::FrameSync {
+            source: InputSource::Synthetic,
+            contact_count: 2,
+            timestamp_ms: ts,
+        },
+        s,
+    );
+    ts += 20;
+    let cancelled = engine.on_event(contact(1, last.0, last.1, ContactPhase::Up, 1, ts), s);
+    assert!(
+        !cancelled
+            .iter()
+            .any(|c| matches!(c, GestureCommand::ShapeDrawn { .. }))
+    );
+
+    // Disabled shape gestures emit nothing.
+    let mut dis_cfg = cfg;
+    dis_cfg.shapes.enabled = false;
+    engine.update_config(dis_cfg, false);
+    ts = 2000;
+    engine.on_event(
+        contact(2, z_pts[0].0, z_pts[0].1, ContactPhase::Down, 1, ts),
+        s,
+    );
+    for &(x, y) in &z_pts[1..z_pts.len() - 1] {
+        ts += 20;
+        engine.on_event(contact(2, x, y, ContactPhase::Move, 1, ts), s);
+    }
+    ts += 20;
+    let disabled = engine.on_event(contact(2, last.0, last.1, ContactPhase::Up, 1, ts), s);
+    assert!(
+        !disabled
+            .iter()
+            .any(|c| matches!(c, GestureCommand::ShapeDrawn { .. }))
+    );
+}

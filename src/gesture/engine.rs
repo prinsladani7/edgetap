@@ -3,6 +3,7 @@ use crate::events::{
     ContactPhase, ContactSample, CoordinateSpace, EdgeStepKind, GestureCommand, InputEvent,
     InputSource, SystemSnapshot,
 };
+use crate::gesture::shapes::ShapeStroke;
 use crate::gesture::taps::{TapConfig, TapResolver};
 use crate::gesture::zones::{Zone, ZoneMap};
 
@@ -51,6 +52,7 @@ pub struct GestureEngine {
     cfg: EdgeTapConfig,
     zones: ZoneMap,
     taps: TapResolver,
+    shape: ShapeStroke,
     state: EngineState,
     allow_screen_edge: bool,
 }
@@ -63,6 +65,7 @@ impl GestureEngine {
             cfg,
             zones,
             taps,
+            shape: ShapeStroke::default(),
             state: EngineState::Idle,
             allow_screen_edge,
         }
@@ -71,6 +74,7 @@ impl GestureEngine {
     pub fn update_config(&mut self, cfg: EdgeTapConfig, allow_screen_edge: bool) {
         self.zones = ZoneMap::from(&cfg.zones);
         self.taps.update_config(tap_config_from(&cfg));
+        self.shape.clear();
         self.cfg = cfg;
         self.allow_screen_edge = allow_screen_edge;
         self.state = EngineState::Idle;
@@ -84,6 +88,7 @@ impl GestureEngine {
     pub fn reset(&mut self) {
         self.state = EngineState::Idle;
         self.taps.reset();
+        self.shape.clear();
     }
 
     pub fn state_name(&self) -> &'static str {
@@ -96,6 +101,7 @@ impl GestureEngine {
                 SlideKind::Step(_) if s.activated => "TrackingEdgeStep",
                 SlideKind::Step(_) => "EdgeStepCandidate",
             },
+            EngineState::IgnoredContact if self.shape.is_active() => "TrackingShape",
             EngineState::IgnoredContact => "IgnoredContact",
             EngineState::Idle => self.taps.state_name(),
         }
@@ -272,6 +278,12 @@ impl GestureEngine {
                     }
                     Zone::Center => {
                         self.taps.reset();
+                        if self.cfg.shapes.enabled {
+                            self.shape
+                                .begin(sample.contact_id, nx, ny, sample.timestamp_ms);
+                        } else {
+                            self.shape.clear();
+                        }
                         self.state = EngineState::IgnoredContact;
                     }
                 }
@@ -291,6 +303,14 @@ impl GestureEngine {
                             timestamp_ms: sample.timestamp_ms,
                         });
                     }
+                    return;
+                }
+                if self.shape.is_active() {
+                    if self.shape.contact_id() != sample.contact_id {
+                        self.reset();
+                        return;
+                    }
+                    self.shape.push(nx, ny);
                     return;
                 }
                 if let EngineState::TrackingSlide(slide) = &mut self.state {
@@ -327,6 +347,31 @@ impl GestureEngine {
                     }
                     out.push(GestureCommand::StateChanged {
                         state: self.state_name(),
+                        timestamp_ms: sample.timestamp_ms,
+                    });
+                    return;
+                }
+                if self.shape.is_active() {
+                    if self.shape.contact_id() == sample.contact_id
+                        && let Some((shape, score)) = self.shape.finish(
+                            nx,
+                            ny,
+                            sample.timestamp_ms,
+                            self.cfg.shapes.min_size_ratio,
+                            self.cfg.shapes.min_confidence,
+                        )
+                    {
+                        out.push(GestureCommand::ShapeDrawn {
+                            shape,
+                            score,
+                            timestamp_ms: sample.timestamp_ms,
+                        });
+                    } else {
+                        self.shape.clear();
+                    }
+                    self.state = EngineState::Idle;
+                    out.push(GestureCommand::StateChanged {
+                        state: "Idle",
                         timestamp_ms: sample.timestamp_ms,
                     });
                     return;
