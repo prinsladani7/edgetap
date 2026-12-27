@@ -30,9 +30,9 @@ Automated synthetic unit/integration tests cover `G-01` through `G-12` without r
 | S-01 | Diagnostics privacy (`excluded_apps`) | Live `--diagnostics` confirmed `excluded_apps_count=1` and excluded exe name NOT present | **PASS** |
 | I-01 | Standalone `EdgeTap-Setup.exe` E2E & error guards | Standard, upgrade, apostrophe/space path, custom folder, portable, uninstall, invalid paths, corrupt CRC, ZIP checksums | **PASS** (see release notes) |
 
-Additional automated & live checks run (`v0.19.0`):
+Additional automated & live checks run (`v0.20.0`):
 - `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` (`41/41`), `cargo build --release --target x86_64-pc-windows-msvc`: **PASS**
-- Live `D:\dm3\EdgeTap` upgrade (`DisplayVersion=0.19.0`, user `config.toml` SHA-256 unchanged): **PASS**
-- 144-DPI visual inspection + 2× zoomed before/after toggle crop (`toggle_before_2x.png` vs `toggle_after_2x.png`, `General`, `Sliders`, `Zones` dragging halo, `Advanced`) confirming smooth gamma-correct SDF anti-aliasing on all toggles, slider knobs, pill buttons, segmented controls, cards, zones, and vector sidebar icons: **PASS**
-- Idle footprint (`v0.19.0`, detached `PID 13084`, 5s sample): `0.30 MB` WS (trimmed), `1.89 MB` private bytes, `0.0 ms` CPU delta (`0.00%`): **PASS**
-- Physical mouse/touchpad drag feel & physical finger gestures: **NOT VERIFIED** (requires interactive user desktop testing).
+- Live `D:\dm3\EdgeTap` upgrade (`DisplayVersion=0.20.0`, user `config.toml` SHA-256 unchanged, `PID 24356`: `0.30 MB` WS trimmed / `1.95 MB` private): **PASS**
+- Live `Reset page` click test on **Zones** (`Reset Zones` confirmation dialog appeared, clicking `Yes` reset `left_edge_ratio` from `0.26` → `0.12` and kept `Spotify` corner shortcut untouched): **PASS**
+- 144-DPI visual inspection (`General`, `Advanced`, `About`, `Zones` before & after reset) confirming crisp SDF anti-aliased `Reset page` pill aligned with page title across pages: **PASS**
+- Interactive confirmation & reset of remaining 6 pages (`General`, `Sliders`, `Corners`, `Advanced`, `Privacy`, `About`) via desktop clicks: **NOT VERIFIED** (logic verified in code; `Zones` verified live end-to-end).

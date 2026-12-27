@@ -272,6 +272,7 @@ enum HitId {
     BtnDiagDxva2,
     BtnOpenToml,
     BtnOpenFolder,
+    BtnResetPage,
     BtnReset,
     BtnSave,
     ToggleLogging,
@@ -2790,13 +2791,32 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         RECT {
             left: cx(CONTENT_X),
             top: cy(18),
-            right: cx(CONTENT_X + CONTENT_W),
+            right: cx(CONTENT_X + CONTENT_W - 120),
             bottom: cy(54),
         },
         ui.font_h1,
         COL_TEXT_PRIMARY,
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
+    let rbtn = RECT {
+        left: cx(CONTENT_X + CONTENT_W - 108),
+        top: cy(20),
+        right: cx(CONTENT_X + CONTENT_W),
+        bottom: cy(52),
+    };
+    draw_pill_button(
+        hdc,
+        ui,
+        rbtn,
+        "Reset page",
+        false,
+        false,
+        ui.hover_hit == Some(HitId::BtnResetPage),
+    );
+    hits.push(HitZone {
+        id: HitId::BtnResetPage,
+        rc: rbtn,
+    });
 
     let enabled = ui.controller.is_enabled();
     let paused = ui.controller.is_paused();
@@ -4218,6 +4238,105 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
                 if let Err(e) = open_with_shell(&dir.to_string_lossy()) {
                     set_status_unlocked(&e, 2);
                 }
+            }
+        }
+        HitId::BtnResetPage => {
+            let snap = APP_UI.with(|c| {
+                let g = c.try_borrow().ok()?;
+                let ui = g.as_ref()?;
+                Some((
+                    ui.active_page,
+                    ui.cfg.clone(),
+                    Arc::clone(&ui.controller),
+                    ui.callbacks.clone(),
+                ))
+            });
+            let Some((page, mut cfg, ctrl, cbs)) = snap else {
+                return;
+            };
+            let page_name = NAV_LABELS[page.min(PAGE_COUNT - 1)];
+            let ans = unsafe {
+                MessageBoxW(
+                    Some(hwnd),
+                    PCWSTR(
+                        wide(&format!(
+                            "Reset {page_name} settings back to defaults?\r\n\r\nSettings on other pages will not be changed."
+                        ))
+                        .as_ptr(),
+                    ),
+                    PCWSTR(wide(&format!("Reset {page_name}")).as_ptr()),
+                    MB_YESNO | MB_ICONQUESTION,
+                )
+            };
+            if ans.0 != IDYES {
+                return;
+            }
+            let def = EdgeTapConfig::default();
+            let mut new_autostart = None;
+            match page {
+                0 => {
+                    cfg.app.activation_modifier = def.app.activation_modifier;
+                    cfg.app.use_system_osd = def.app.use_system_osd;
+                    cfg.app.start_enabled = def.app.start_enabled;
+                    cfg.app.start_with_windows = def.app.start_with_windows;
+                    cfg.app.pause_in_fullscreen = def.app.pause_in_fullscreen;
+                    cfg.app.show_notifications = def.app.show_notifications;
+                    new_autostart = Some(false);
+                }
+                1 => {
+                    let vol_hz = cfg.volume.update_hz;
+                    let bri_hz = cfg.brightness.update_hz;
+                    let bri_backend = cfg.brightness.backend;
+                    let bri_dxva2 = cfg.brightness.allow_dxva2_external;
+                    cfg.volume = def.volume;
+                    cfg.volume.update_hz = vol_hz;
+                    cfg.brightness = def.brightness;
+                    cfg.brightness.update_hz = bri_hz;
+                    cfg.brightness.backend = bri_backend;
+                    cfg.brightness.allow_dxva2_external = bri_dxva2;
+                    cfg.extra_edges = def.extra_edges;
+                }
+                2 => cfg.actions = def.actions,
+                3 => cfg.zones = def.zones,
+                4 => {
+                    cfg.app.input_mode = def.app.input_mode;
+                    cfg.app.pause_hotkey = def.app.pause_hotkey;
+                    cfg.app.allow_screen_edge_auto_fallback =
+                        def.app.allow_screen_edge_auto_fallback;
+                    cfg.app.excluded_apps = def.app.excluded_apps;
+                    cfg.brightness.backend = def.brightness.backend;
+                    cfg.brightness.allow_dxva2_external = def.brightness.allow_dxva2_external;
+                    cfg.volume.update_hz = def.volume.update_hz;
+                    cfg.brightness.update_hz = def.brightness.update_hz;
+                    cfg.recognition = def.recognition;
+                }
+                5 => cfg.app.enable_logging = def.app.enable_logging,
+                _ => cfg.app.check_updates = def.app.check_updates,
+            }
+            match ctrl.save_and_reload_config(cfg.clone()) {
+                Ok(()) => {
+                    if page == 0 {
+                        ctrl.set_enabled(true);
+                        ctrl.set_paused(false);
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = set_autostart_enabled(false, &exe);
+                        }
+                    }
+                    APP_UI.with(|c| {
+                        if let Ok(mut g) = c.try_borrow_mut() {
+                            if let Some(ui) = g.as_mut() {
+                                ui.cfg = cfg;
+                                if let Some(a) = new_autostart {
+                                    ui.autostart = a;
+                                }
+                            }
+                        }
+                    });
+                    populate_controls_unlocked();
+                    (cbs.on_saved)();
+                    set_status_unlocked(&format!("{page_name} settings reset to defaults"), 1);
+                }
+                Err(e) => set_status_unlocked(&e, 2),
             }
         }
         HitId::BtnReset => {
