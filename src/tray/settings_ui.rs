@@ -1,8 +1,9 @@
-//! Smooth dark-obsidian + warm-amber native Win32/GDI interface for EdgeTap (`940 x 660`, PerMonitorV2).
+//! True-black + electric-blue native Win32/GDI interface for EdgeTap (`940 x 660`, PerMonitorV2).
 //!
 //! Styled after modern Windows 11 dark settings apps:
 //! - 7-section sidebar (`General`, `Sliders`, `Corners`, `Zones`, `Advanced`, `Privacy`, `About`)
-//! - Smooth 60 fps sliding amber-outlined active nav pill & animated toggle switches (0% idle CPU)
+//! - Smooth 60 fps sliding blue-outlined active nav pill & animated toggle switches (0% idle CPU)
+//! - Bootstrap-style dark confirmation modal for resetting settings with scrim backdrop
 //! - Zero-flicker offscreen double-buffering (`WS_CLIPCHILDREN` + `BitBlt` + `WM_SETREDRAW`)
 //! - Instant auto-save on toggles, segmented controls, dropdowns, and corner selections
 //! - Real `Privacy` logging toggle & real GitHub Releases updater with BCrypt SHA-256 verification
@@ -17,13 +18,13 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection,
-    CreateFontW, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY,
-    FW_NORMAL, FW_SEMIBOLD, FillRect, GdiFlush, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect,
-    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SRCCOPY,
-    ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC,
+    CreateDIBSection, CreateFontW, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
+    FONT_QUALITY, FW_NORMAL, FW_SEMIBOLD, FillRect, GdiFlush, HBRUSH, HDC, HFONT, HGDIOBJ,
+    InvalidateRect, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow,
+    SRCCOPY, ScreenToClient, SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -33,7 +34,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, Lo
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    EnableWindow, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
@@ -41,17 +42,20 @@ use windows::Win32::UI::Shell::{
     ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyWindow, DrawIconEx,
-    ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos, GetSystemMetrics,
-    GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG, ICON_SMALL, IDC_HAND, KillTimer,
-    LBS_NOTIFY, LoadCursorW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MINMAXINFO,
-    MessageBoxW, PostMessageW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow,
-    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_PAINT,
+    CBS_DROPDOWNLIST, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    DrawIconEx, ES_AUTOHSCROLL, ES_MULTILINE, ES_WANTRETURN, GetClientRect, GetCursorPos,
+    GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HMENU, ICON_BIG,
+    ICON_SMALL, IDC_HAND, IsWindow, KillTimer, LBS_NOTIFY, LWA_ALPHA, LoadCursorW, MB_ICONERROR,
+    MB_ICONQUESTION, MB_OK, MB_YESNO, MINMAXINFO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_CTLCOLORLISTBOX, WM_CTLCOLORSTATIC, WM_DRAWITEM, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MEASUREITEM, WM_MOUSEMOVE, WM_PAINT, WM_QUIT,
     WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SETREDRAW, WM_SIZE, WM_TIMER, WNDCLASSW, WS_BORDER,
-    WS_CHILD, WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VSCROLL,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_TABSTOP, WS_VSCROLL,
 };
 use windows::core::{Interface, PCSTR, PCWSTR, PWSTR};
 
@@ -2507,16 +2511,16 @@ fn slider_spec(id: SliderId) -> (f32, f32, f32) {
         SliderId::VolMin | SliderId::VolMax | SliderId::BriMin | SliderId::BriMax => {
             (0.0, 100.0, 1.0)
         }
-        SliderId::StepRatio => (2.0, 25.0, 0.5),
+        SliderId::StepRatio => (2.0, 25.0, 1.0),
         SliderId::ZoneLeft | SliderId::ZoneTop | SliderId::ZoneRight | SliderId::ZoneBottom => {
             (3.0, 35.0, 1.0)
         }
         SliderId::ZoneCornerW | SliderId::ZoneCornerH => (6.0, 35.0, 1.0),
         SliderId::VolHz | SliderId::BriHz => (1.0, 30.0, 1.0),
-        SliderId::Deadzone => (0.5, 20.0, 0.5),
+        SliderId::Deadzone => (1.0, 20.0, 1.0),
         SliderId::TapDuration => (50.0, 1000.0, 10.0),
         SliderId::TapInterval => (100.0, 1200.0, 10.0),
-        SliderId::TapDrift => (0.2, 15.0, 0.2),
+        SliderId::TapDrift => (1.0, 15.0, 1.0),
         SliderId::Debounce => (0.0, 5000.0, 25.0),
     }
 }
@@ -2572,7 +2576,7 @@ fn apply_slider_ratio(cfg: &mut EdgeTapConfig, id: SliderId, ratio: f32) {
                 .max(cfg.brightness.minimum_percent.saturating_add(1))
                 .min(100);
         }
-        SliderId::StepRatio => cfg.extra_edges.step_ratio = (snapped * 2.0).round() / 200.0,
+        SliderId::StepRatio => cfg.extra_edges.step_ratio = snapped.round() / 100.0,
         SliderId::ZoneLeft => cfg.zones.left_edge_ratio = snapped.round() / 100.0,
         SliderId::ZoneTop => cfg.zones.top_edge_ratio = snapped.round() / 100.0,
         SliderId::ZoneRight => cfg.zones.right_edge_ratio = snapped.round() / 100.0,
@@ -2581,14 +2585,14 @@ fn apply_slider_ratio(cfg: &mut EdgeTapConfig, id: SliderId, ratio: f32) {
         SliderId::ZoneCornerH => cfg.zones.corner_height_ratio = snapped.round() / 100.0,
         SliderId::VolHz => cfg.volume.update_hz = (snapped.round() as u32).clamp(1, 30),
         SliderId::BriHz => cfg.brightness.update_hz = (snapped.round() as u32).clamp(1, 30),
-        SliderId::Deadzone => cfg.recognition.drag_deadzone_ratio = (snapped * 2.0).round() / 200.0,
+        SliderId::Deadzone => cfg.recognition.drag_deadzone_ratio = snapped.round() / 100.0,
         SliderId::TapDuration => {
             cfg.recognition.tap_max_duration_ms = (snapped.round() as u64).clamp(50, 1000);
         }
         SliderId::TapInterval => {
             cfg.recognition.tap_interval_ms = (snapped.round() as u64).clamp(100, 1200);
         }
-        SliderId::TapDrift => cfg.recognition.tap_max_drift_ratio = (snapped * 5.0).round() / 500.0,
+        SliderId::TapDrift => cfg.recognition.tap_max_drift_ratio = snapped.round() / 100.0,
         SliderId::Debounce => {
             cfg.recognition.action_debounce_ms = (snapped.round() as u64).min(5000);
         }
@@ -2603,18 +2607,18 @@ fn slider_value_text(cfg: &EdgeTapConfig, id: SliderId) -> String {
         | SliderId::VolMax
         | SliderId::BriMin
         | SliderId::BriMax
+        | SliderId::StepRatio
         | SliderId::ZoneLeft
         | SliderId::ZoneTop
         | SliderId::ZoneRight
         | SliderId::ZoneBottom
         | SliderId::ZoneCornerW
-        | SliderId::ZoneCornerH => format!("{:.0}%", slider_value(cfg, id)),
-        SliderId::StepRatio | SliderId::Deadzone | SliderId::TapDrift => {
-            format!("{:.1}%", slider_value(cfg, id))
-        }
-        SliderId::VolHz | SliderId::BriHz => format!("{:.0} Hz", slider_value(cfg, id)),
+        | SliderId::ZoneCornerH
+        | SliderId::Deadzone
+        | SliderId::TapDrift => format!("{:.0}%", slider_value(cfg, id).round()),
+        SliderId::VolHz | SliderId::BriHz => format!("{:.0} Hz", slider_value(cfg, id).round()),
         SliderId::TapDuration | SliderId::TapInterval | SliderId::Debounce => {
-            format!("{:.0} ms", slider_value(cfg, id))
+            format!("{:.0} ms", slider_value(cfg, id).round())
         }
     }
 }
@@ -3030,14 +3034,39 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
             hits.push(HitZone { id, rc });
         }
 
+        let br_sb_div = CreateSolidBrush(COL_DIVIDER);
+        FillRect(
+            hdc,
+            &RECT {
+                left: s(14),
+                top: client.bottom - s(92),
+                right: s(SB_W - 14),
+                bottom: client.bottom - s(91),
+            },
+            br_sb_div,
+        );
+        let _ = DeleteObject(HGDIOBJ(br_sb_div.0));
+
+        let rbtn = RECT {
+            left: s(14),
+            top: client.bottom - s(78),
+            right: s(SB_W - 14),
+            bottom: client.bottom - s(42),
+        };
+        draw_pill_button(hdc, ui, rbtn, "Reset", false, false, HitId::BtnResetPage);
+        hits.push(HitZone {
+            id: HitId::BtnResetPage,
+            rc: rbtn,
+        });
+
         draw_text(
             hdc,
             &format!("v{} · Local", env!("CARGO_PKG_VERSION")),
             RECT {
-                left: s(22),
-                top: client.bottom - s(34),
-                right: s(SB_W - 12),
-                bottom: client.bottom - s(12),
+                left: s(20),
+                top: client.bottom - s(33),
+                right: s(SB_W - 14),
+                bottom: client.bottom - s(11),
             },
             ui.font_small,
             COL_TEXT_MUTED,
@@ -3175,39 +3204,20 @@ fn paint_window(ui: &mut AppUiState, hdc: HDC, client: &RECT) {
         }
     };
 
-    // Page title + uniform top-right Reset page button
+    // Page title
     draw_text(
         hdc,
         NAV_LABELS[ui.active_page],
         RECT {
             left: cl,
             top: cy(18),
-            right: cl + cw - s(124),
+            right: cl + cw,
             bottom: cy(54),
         },
         ui.font_h1,
         COL_TEXT_PRIMARY,
         DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
     );
-    let rbtn = RECT {
-        left: cl + cw - s(108),
-        top: cy(20),
-        right: cl + cw,
-        bottom: cy(52),
-    };
-    draw_pill_button(
-        hdc,
-        ui,
-        rbtn,
-        "Reset page",
-        false,
-        false,
-        HitId::BtnResetPage,
-    );
-    hits.push(HitZone {
-        id: HitId::BtnResetPage,
-        rc: rbtn,
-    });
 
     let enabled = ui.controller.is_enabled();
     let paused = ui.controller.is_paused();
@@ -4586,26 +4596,23 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
                     ui.cfg.clone(),
                     Arc::clone(&ui.controller),
                     ui.callbacks.clone(),
+                    ui.dpi,
                 ))
             });
-            let Some((page, mut cfg, ctrl, cbs)) = snap else {
+            let Some((page, mut cfg, ctrl, cbs, dpi)) = snap else {
                 return;
             };
             let page_name = NAV_LABELS[page.min(PAGE_COUNT - 1)];
-            let ans = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(
-                        wide(&format!(
-                            "Reset {page_name} settings back to defaults?\r\n\r\nSettings on other pages will not be changed."
-                        ))
-                        .as_ptr(),
-                    ),
-                    PCWSTR(wide(&format!("Reset {page_name}")).as_ptr()),
-                    MB_YESNO | MB_ICONQUESTION,
-                )
-            };
-            if ans.0 != IDYES {
+            if !show_bootstrap_reset_modal(
+                hwnd,
+                dpi,
+                &format!("Reset {page_name}"),
+                &format!(
+                    "Reset all settings on the {page_name} page back to their defaults? Settings on other pages will not be changed."
+                ),
+                "Changes apply immediately and cannot be undone.",
+                "Reset",
+            ) {
                 return;
             }
             let def = EdgeTapConfig::default();
@@ -4677,18 +4684,17 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
             }
         }
         HitId::BtnReset => {
-            let ans = unsafe {
-                MessageBoxW(
-                    Some(hwnd),
-                    PCWSTR(
-                        wide("Reset all EdgeTap settings and shortcuts back to the defaults?")
-                            .as_ptr(),
-                    ),
-                    PCWSTR(wide("Reset EdgeTap").as_ptr()),
-                    MB_YESNO | MB_ICONQUESTION,
-                )
-            };
-            if ans.0 != IDYES {
+            let dpi = APP_UI
+                .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|u| u.dpi)))
+                .unwrap_or(96);
+            if !show_bootstrap_reset_modal(
+                hwnd,
+                dpi,
+                "Reset EdgeTap",
+                "Reset all EdgeTap settings and corner shortcuts back to their default values?",
+                "Every custom shortcut and preference will be cleared immediately.",
+                "Reset",
+            ) {
                 return;
             }
             let snap = APP_UI.with(|c| {
@@ -4896,6 +4902,829 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
             }
         }
     }
+}
+
+// ===== Bootstrap-Style Dark Modal Dialog (zero WebView/Bootstrap runtime bloat) =====
+const TIMER_MODAL_ANIM: usize = 7002;
+const VK_ESCAPE_CODE: usize = 0x1B;
+const VK_RETURN_CODE: usize = 0x0D;
+const COL_MODAL_FOOTER: COLORREF = COLORREF(0x0013_0E0C); // #0C0E13 Bootstrap dark footer tint
+const COL_MODAL_BADGE_BG: COLORREF = COLORREF(0x003B_200E); // #0E203B soft electric-blue circle
+const COL_MODAL_BADGE_BDR: COLORREF = COLORREF(0x007A_431F); // #1F437A badge border
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalHit {
+    Close,
+    Cancel,
+    Confirm,
+}
+
+struct ResetModalState {
+    backdrop: HWND,
+    dpi: u32,
+    base_x: i32,
+    base_y: i32,
+    modal_w: i32,
+    modal_h: i32,
+    title: String,
+    body: String,
+    note: String,
+    confirm_lbl: String,
+    font_title: HFONT,
+    font_body: HFONT,
+    font_body_bold: HFONT,
+    font_sub: HFONT,
+    br_card: HBRUSH,
+    br_footer: HBRUSH,
+    br_div: HBRUSH,
+    progress: f32,
+    hover: Option<ModalHit>,
+    pressed: Option<ModalHit>,
+    tracking: bool,
+    hits: Vec<(ModalHit, RECT)>,
+    done: bool,
+    result: bool,
+}
+
+impl ResetModalState {
+    fn dispose_gdi(&self) {
+        unsafe {
+            for h in [
+                self.font_title.0,
+                self.font_body.0,
+                self.font_body_bold.0,
+                self.font_sub.0,
+                self.br_card.0,
+                self.br_footer.0,
+                self.br_div.0,
+            ] {
+                let _ = DeleteObject(HGDIOBJ(h));
+            }
+        }
+    }
+}
+
+thread_local! {
+    static MODAL_STATE: std::cell::RefCell<Option<ResetModalState>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn draw_reset_arrow_icon(cx: f32, cy: f32, r: f32, sw: f32, col: COLORREF) {
+    // Smooth 265-degree counterclockwise arc (120° -> -145°, screen y-down) + tangent arrowhead
+    let start_deg: f32 = 120.0;
+    let sweep_deg: f32 = -265.0;
+    let segs = 20;
+    let mut prev = (0.0f32, 0.0f32);
+    for i in 0..=segs {
+        let ang = (start_deg + sweep_deg * (i as f32 / segs as f32)).to_radians();
+        let pt = (cx + ang.cos() * r, cy + ang.sin() * r);
+        if i > 0 {
+            stroke_line_aa(prev.0, prev.1, pt.0, pt.1, sw, col);
+        }
+        prev = pt;
+    }
+    let end_rad = (start_deg + sweep_deg).to_radians();
+    let tip_x = cx + end_rad.cos() * r;
+    let tip_y = cy + end_rad.sin() * r;
+    // Backward unit tangent along decreasing angle (opposite of (sin, -cos))
+    let bx = -end_rad.sin();
+    let by = end_rad.cos();
+    let arm = r * 0.65;
+    for spread in [-0.66f32, 0.66f32] {
+        let (sn, cs) = spread.sin_cos();
+        let dx = bx * cs - by * sn;
+        let dy = bx * sn + by * cs;
+        stroke_line_aa(tip_x, tip_y, tip_x + dx * arm, tip_y + dy * arm, sw, col);
+    }
+}
+
+fn modal_find_hit(st: &ResetModalState, x: i32, y: i32) -> Option<ModalHit> {
+    st.hits
+        .iter()
+        .rev()
+        .find(|(_, rc)| x >= rc.left && x <= rc.right && y >= rc.top && y <= rc.bottom)
+        .map(|(id, _)| *id)
+}
+
+fn paint_reset_modal(st: &mut ResetModalState, hdc: HDC, client: &RECT) {
+    let d = st.dpi;
+    let s = |v: i32| scale_dpi(v, d);
+    let w = client.right;
+    let h = client.bottom;
+    let hdr_h = s(58);
+    let ftr_top = h - s(66);
+    let mut hits = Vec::with_capacity(3);
+
+    unsafe {
+        FillRect(hdc, client, st.br_card);
+        FillRect(
+            hdc,
+            &RECT {
+                left: 0,
+                top: ftr_top,
+                right: w,
+                bottom: h,
+            },
+            st.br_footer,
+        );
+        // Header & footer hairline dividers (Bootstrap .modal-header / .modal-footer)
+        FillRect(
+            hdc,
+            &RECT {
+                left: 0,
+                top: hdr_h,
+                right: w,
+                bottom: hdr_h + s(1).max(1),
+            },
+            st.br_div,
+        );
+        FillRect(
+            hdc,
+            &RECT {
+                left: 0,
+                top: ftr_top,
+                right: w,
+                bottom: ftr_top + s(1).max(1),
+            },
+            st.br_div,
+        );
+    }
+
+    // Header badge icon (soft blue circle + SDF reset arrow)
+    let badge_cx = s(34) as f32;
+    let badge_cy = hdr_h as f32 * 0.5;
+    let badge_r = 13.0 * d as f32 / 96.0;
+    fill_circle_aa(badge_cx, badge_cy, badge_r, COL_MODAL_BADGE_BG);
+    stroke_circle_aa(
+        badge_cx,
+        badge_cy,
+        badge_r,
+        (1.0 * d as f32 / 96.0).max(1.0),
+        COL_MODAL_BADGE_BDR,
+    );
+    draw_reset_arrow_icon(
+        badge_cx,
+        badge_cy,
+        6.2 * d as f32 / 96.0,
+        (1.5 * d as f32 / 96.0).max(1.2),
+        COL_ACCENT_HOVER,
+    );
+
+    // Header title
+    draw_text(
+        hdc,
+        &st.title,
+        RECT {
+            left: s(58),
+            top: 0,
+            right: w - s(56),
+            bottom: hdr_h,
+        },
+        st.font_title,
+        COL_TEXT_PRIMARY,
+        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+    );
+
+    // Bootstrap .btn-close (×)
+    let close_rc = RECT {
+        left: w - s(46),
+        top: (hdr_h - s(30)) / 2,
+        right: w - s(16),
+        bottom: (hdr_h + s(30)) / 2,
+    };
+    let close_hov = st.hover == Some(ModalHit::Close);
+    let close_pre = st.pressed == Some(ModalHit::Close);
+    if close_hov || close_pre {
+        let bg = if close_pre {
+            COL_BTN_PRESSED
+        } else {
+            COL_CARD_HOVER
+        };
+        fill_round_rect(hdc, close_rc, s(12), bg, bg, 1);
+    }
+    let ccx = (close_rc.left + close_rc.right) as f32 * 0.5;
+    let ccy = (close_rc.top + close_rc.bottom) as f32 * 0.5
+        + if close_pre {
+            scale_dpi(1, d).max(1) as f32
+        } else {
+            0.0
+        };
+    let xr = 4.8 * d as f32 / 96.0;
+    let xcol = if close_hov || close_pre {
+        COL_TEXT_PRIMARY
+    } else {
+        COL_TEXT_SEC
+    };
+    let xsw = (1.5 * d as f32 / 96.0).max(1.2);
+    stroke_line_aa(ccx - xr, ccy - xr, ccx + xr, ccy + xr, xsw, xcol);
+    stroke_line_aa(ccx + xr, ccy - xr, ccx - xr, ccy + xr, xsw, xcol);
+    hits.push((ModalHit::Close, close_rc));
+
+    // Body copy (.modal-body)
+    draw_text(
+        hdc,
+        &st.body,
+        RECT {
+            left: s(22),
+            top: hdr_h + s(18),
+            right: w - s(22),
+            bottom: ftr_top - s(30),
+        },
+        st.font_body,
+        COL_TEXT_PRIMARY,
+        DT_LEFT.0 | DT_WORDBREAK.0 | DT_NOPREFIX.0,
+    );
+    draw_text(
+        hdc,
+        &st.note,
+        RECT {
+            left: s(22),
+            top: ftr_top - s(32),
+            right: w - s(22),
+            bottom: ftr_top - s(10),
+        },
+        st.font_sub,
+        COL_TEXT_SEC,
+        DT_LEFT.0 | DT_VCENTER.0 | DT_SINGLELINE.0 | DT_END_ELLIPSIS.0,
+    );
+
+    // Footer buttons (.modal-footer: Cancel secondary + Reset primary blue)
+    let fcy = (ftr_top + h) / 2;
+    let bh = s(36);
+    let confirm_rc = RECT {
+        left: w - s(20 + 96),
+        top: fcy - bh / 2,
+        right: w - s(20),
+        bottom: fcy + bh / 2,
+    };
+    let cancel_rc = RECT {
+        left: confirm_rc.left - s(10 + 92),
+        top: fcy - bh / 2,
+        right: confirm_rc.left - s(10),
+        bottom: fcy + bh / 2,
+    };
+    let draw_btn = |rc: RECT, lbl: &str, primary: bool, id: ModalHit| {
+        let hov = st.hover == Some(id);
+        let pre = st.pressed == Some(id);
+        let dy = if pre { scale_dpi(1, d).max(1) } else { 0 };
+        let drc = RECT {
+            left: rc.left,
+            top: rc.top + dy,
+            right: rc.right,
+            bottom: rc.bottom + dy,
+        };
+        let (bg, bdr, fg, font) = if primary {
+            let c = if pre {
+                COL_ACCENT_PRESSED
+            } else if hov {
+                COL_ACCENT_HOVER
+            } else {
+                COL_ACCENT
+            };
+            (c, c, COL_ON_ACCENT, st.font_body_bold)
+        } else {
+            let c = if pre {
+                COL_BTN_PRESSED
+            } else if hov {
+                COL_BTN_HOVER
+            } else {
+                COL_BTN_BG
+            };
+            let b = if hov {
+                blend_cr(COL_BTN_BORDER, COL_ACCENT, 0.65)
+            } else {
+                COL_BTN_BORDER
+            };
+            (c, b, COL_TEXT_PRIMARY, st.font_body)
+        };
+        fill_round_rect(hdc, drc, drc.bottom - drc.top, bg, bdr, s(1).max(1));
+        draw_text(
+            hdc,
+            lbl,
+            drc,
+            font,
+            fg,
+            DT_CENTER.0 | DT_VCENTER.0 | DT_SINGLELINE.0,
+        );
+    };
+    draw_btn(cancel_rc, "Cancel", false, ModalHit::Cancel);
+    draw_btn(confirm_rc, &st.confirm_lbl, true, ModalHit::Confirm);
+    hits.push((ModalHit::Cancel, cancel_rc));
+    hits.push((ModalHit::Confirm, confirm_rc));
+    st.hits = hits;
+}
+
+unsafe extern "system" fn backdrop_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let mut rc = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut rc) };
+            unsafe {
+                let br = CreateSolidBrush(COLORREF(0x0000_0000));
+                FillRect(hdc, &rc, br);
+                let _ = DeleteObject(HGDIOBJ(br.0));
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            MODAL_STATE.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        st.result = false;
+                        st.done = true;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+unsafe extern "system" fn modal_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_CLOSE => {
+            MODAL_STATE.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        st.result = false;
+                        st.done = true;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 == VK_ESCAPE_CODE {
+                MODAL_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            st.result = false;
+                            st.done = true;
+                        }
+                    }
+                });
+                return LRESULT(0);
+            }
+            if wparam.0 == VK_RETURN_CODE {
+                MODAL_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            st.result = true;
+                            st.done = true;
+                        }
+                    }
+                });
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_MODAL_ANIM {
+                let frame = MODAL_STATE.with(|c| {
+                    let mut g = c.try_borrow_mut().ok()?;
+                    let st = g.as_mut()?;
+                    st.progress = (st.progress + 0.14).min(1.0);
+                    let inv = 1.0 - st.progress;
+                    let ease = 1.0 - inv * inv * inv;
+                    let bg_a = (165.0 * ease).round() as u8;
+                    let md_a = (255.0 * ease).round() as u8;
+                    let dy = ((1.0 - ease) * scale_dpi(10, st.dpi) as f32).round() as i32;
+                    Some((
+                        st.backdrop,
+                        st.base_x,
+                        st.base_y + dy,
+                        st.modal_w,
+                        st.modal_h,
+                        bg_a,
+                        md_a,
+                        st.progress >= 1.0,
+                    ))
+                });
+                if let Some((bk, bx, by, mw, mh, bg_a, md_a, settled)) = frame {
+                    unsafe {
+                        let _ = SetLayeredWindowAttributes(bk, COLORREF(0), bg_a, LWA_ALPHA);
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), md_a, LWA_ALPHA);
+                        let _ =
+                            SetWindowPos(hwnd, None, bx, by, mw, mh, SWP_NOZORDER | SWP_NOACTIVATE);
+                        if settled {
+                            let _ = KillTimer(Some(hwnd), TIMER_MODAL_ANIM);
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            let mut client = RECT::default();
+            let _ = unsafe { GetClientRect(hwnd, &mut client) };
+            let w = (client.right - client.left).max(1);
+            let h = (client.bottom - client.top).max(1);
+            let mem_dc = unsafe { CreateCompatibleDC(Some(hdc)) };
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let mem_bmp =
+                unsafe { CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+            if !mem_dc.is_invalid()
+                && let Ok(bmp) = mem_bmp
+                && !bmp.is_invalid()
+                && !bits.is_null()
+            {
+                let old_bmp = unsafe { SelectObject(mem_dc, HGDIOBJ(bmp.0)) };
+                ACTIVE_DIB.set(Some(ActiveDib {
+                    ptr: bits as *mut u32,
+                    w,
+                    h,
+                }));
+                let _dib_guard = DibScope;
+                MODAL_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            paint_reset_modal(st, mem_dc, &client);
+                        }
+                    }
+                });
+                drop(_dib_guard);
+                let _ = unsafe { GdiFlush() };
+                let _ = unsafe { BitBlt(hdc, 0, 0, w, h, Some(mem_dc), 0, 0, SRCCOPY) };
+                unsafe {
+                    SelectObject(mem_dc, old_bmp);
+                    let _ = DeleteObject(HGDIOBJ(bmp.0));
+                    let _ = DeleteDC(mem_dc);
+                }
+            } else if !mem_dc.is_invalid() {
+                unsafe {
+                    let _ = DeleteDC(mem_dc);
+                }
+            }
+            let _ = unsafe { EndPaint(hwnd, &ps) };
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            let target = HWND(wparam.0 as *mut c_void);
+            if target == hwnd {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok()
+                    && unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool()
+                {
+                    let over = MODAL_STATE
+                        .with(|c| {
+                            c.try_borrow().ok().and_then(|g| {
+                                g.as_ref().and_then(|st| modal_find_hit(st, pt.x, pt.y))
+                            })
+                        })
+                        .is_some();
+                    if over {
+                        if let Ok(cur) = unsafe { LoadCursorW(None, IDC_HAND) } {
+                            unsafe { SetCursor(Some(cur)) };
+                            return LRESULT(1);
+                        }
+                    }
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let changed = MODAL_STATE
+                .with(|c| {
+                    let mut g = c.try_borrow_mut().ok()?;
+                    let st = g.as_mut()?;
+                    if !st.tracking {
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        let _ = unsafe { TrackMouseEvent(&mut tme) };
+                        st.tracking = true;
+                    }
+                    let hit = modal_find_hit(st, x, y);
+                    let diff = st.hover != hit;
+                    st.hover = hit;
+                    Some(diff)
+                })
+                .unwrap_or(false);
+            if changed {
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            let changed = MODAL_STATE
+                .with(|c| {
+                    let mut g = c.try_borrow_mut().ok()?;
+                    let st = g.as_mut()?;
+                    st.tracking = false;
+                    let had = st.hover.is_some();
+                    st.hover = None;
+                    Some(had)
+                })
+                .unwrap_or(false);
+            if changed {
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let hit = MODAL_STATE.with(|c| {
+                let mut g = c.try_borrow_mut().ok()?;
+                let st = g.as_mut()?;
+                let h = modal_find_hit(st, x, y);
+                if h.is_some() {
+                    st.pressed = h;
+                }
+                h
+            });
+            if hit.is_some() {
+                unsafe { SetCapture(hwnd) };
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let had = MODAL_STATE.with(|c| {
+                let Ok(mut g) = c.try_borrow_mut() else {
+                    return false;
+                };
+                let Some(st) = g.as_mut() else {
+                    return false;
+                };
+                let Some(pid) = st.pressed.take() else {
+                    return false;
+                };
+                if modal_find_hit(st, x, y) == Some(pid) {
+                    st.result = pid == ModalHit::Confirm;
+                    st.done = true;
+                }
+                true
+            });
+            if had {
+                let _ = unsafe { ReleaseCapture() };
+                let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            MODAL_STATE.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        st.pressed = None;
+                    }
+                }
+            });
+            let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn show_bootstrap_reset_modal(
+    parent: HWND,
+    dpi: u32,
+    title: &str,
+    body: &str,
+    note: &str,
+    confirm_lbl: &str,
+) -> bool {
+    let Ok(hinst) = (unsafe { GetModuleHandleW(None) }) else {
+        return false;
+    };
+    let bk_cls = wide("EdgeTapResetBackdropV1");
+    let md_cls = wide("EdgeTapResetModalV1");
+    let wc_bk = WNDCLASSW {
+        lpfnWndProc: Some(backdrop_wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: PCWSTR(bk_cls.as_ptr()),
+        ..Default::default()
+    };
+    let wc_md = WNDCLASSW {
+        lpfnWndProc: Some(modal_wnd_proc),
+        hInstance: hinst.into(),
+        lpszClassName: PCWSTR(md_cls.as_ptr()),
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassW(&wc_bk);
+        RegisterClassW(&wc_md);
+    }
+
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(parent, &mut client) };
+    let mut tl = POINT { x: 0, y: 0 };
+    let _ = unsafe { ClientToScreen(parent, &mut tl) };
+    let parent_w = (client.right - client.left).max(1);
+    let parent_h = (client.bottom - client.top).max(1);
+    let modal_w = scale_dpi(448, dpi).min((parent_w - scale_dpi(32, dpi)).max(scale_dpi(320, dpi)));
+    let modal_h = scale_dpi(218, dpi);
+    let base_x = tl.x + (parent_w - modal_w) / 2;
+    let base_y = tl.y + (parent_h - modal_h) / 2;
+    let start_y = base_y + scale_dpi(10, dpi);
+
+    let bk_title = wide("");
+    let Ok(backdrop) = (unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            PCWSTR(bk_cls.as_ptr()),
+            PCWSTR(bk_title.as_ptr()),
+            WS_POPUP,
+            tl.x,
+            tl.y,
+            parent_w,
+            parent_h,
+            Some(parent),
+            None,
+            Some(hinst.into()),
+            None,
+        )
+    }) else {
+        return false;
+    };
+
+    let md_title = wide(title);
+    let Ok(modal) = (unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            PCWSTR(md_cls.as_ptr()),
+            PCWSTR(md_title.as_ptr()),
+            WS_POPUP,
+            base_x,
+            start_y,
+            modal_w,
+            modal_h,
+            Some(parent),
+            None,
+            Some(hinst.into()),
+            None,
+        )
+    }) else {
+        unsafe {
+            let _ = DestroyWindow(backdrop);
+        }
+        return false;
+    };
+
+    unsafe {
+        let round = DWMWCP_ROUND.0;
+        let _ = DwmSetWindowAttribute(
+            modal,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const round).cast(),
+            std::mem::size_of_val(&round) as u32,
+        );
+        let bdr = COL_CARD_BORDER.0;
+        let _ = DwmSetWindowAttribute(
+            modal,
+            DWMWA_BORDER_COLOR,
+            (&raw const bdr).cast(),
+            std::mem::size_of_val(&bdr) as u32,
+        );
+        let _ = SetLayeredWindowAttributes(backdrop, COLORREF(0), 0, LWA_ALPHA);
+        let _ = SetLayeredWindowAttributes(modal, COLORREF(0), 0, LWA_ALPHA);
+    }
+
+    let font_title = create_font_s("Segoe UI Variable Display", -18, dpi, FW_SEMIBOLD.0 as i32);
+    let font_body = create_font_s("Segoe UI Variable Text", -14, dpi, FW_NORMAL.0 as i32);
+    let font_body_bold = create_font_s("Segoe UI Variable Text", -14, dpi, FW_SEMIBOLD.0 as i32);
+    let font_sub = create_font_s("Segoe UI Variable Text", -12, dpi, FW_NORMAL.0 as i32);
+    let br_card = unsafe { CreateSolidBrush(COL_CARD_BG) };
+    let br_footer = unsafe { CreateSolidBrush(COL_MODAL_FOOTER) };
+    let br_div = unsafe { CreateSolidBrush(COL_CARD_BORDER) };
+
+    MODAL_STATE.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            *g = Some(ResetModalState {
+                backdrop,
+                dpi,
+                base_x,
+                base_y,
+                modal_w,
+                modal_h,
+                title: title.to_string(),
+                body: body.to_string(),
+                note: note.to_string(),
+                confirm_lbl: confirm_lbl.to_string(),
+                font_title,
+                font_body,
+                font_body_bold,
+                font_sub,
+                br_card,
+                br_footer,
+                br_div,
+                progress: 0.0,
+                hover: None,
+                pressed: None,
+                tracking: false,
+                hits: Vec::new(),
+                done: false,
+                result: false,
+            });
+        }
+    });
+
+    unsafe {
+        let _ = EnableWindow(parent, false);
+        let _ = SetWindowPos(
+            backdrop,
+            None,
+            tl.x,
+            tl.y,
+            parent_w,
+            parent_h,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = SetWindowPos(
+            modal,
+            None,
+            base_x,
+            start_y,
+            modal_w,
+            modal_h,
+            SWP_NOZORDER | SWP_SHOWWINDOW,
+        );
+        let _ = SetFocus(Some(modal));
+        let _ = SetTimer(Some(modal), TIMER_MODAL_ANIM, 16, None);
+    }
+
+    let mut msg = MSG::default();
+    let mut repost_quit: Option<i32> = None;
+    loop {
+        let is_done = MODAL_STATE
+            .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| s.done)))
+            .unwrap_or(true);
+        if is_done || !unsafe { IsWindow(Some(parent)) }.as_bool() {
+            break;
+        }
+        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if ret.0 <= 0 {
+            if msg.message == WM_QUIT {
+                repost_quit = Some(msg.wParam.0 as i32);
+            }
+            break;
+        }
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    let confirmed = MODAL_STATE
+        .with(|c| {
+            let st = c.try_borrow_mut().ok()?.take()?;
+            let r = st.result;
+            st.dispose_gdi();
+            Some(r)
+        })
+        .unwrap_or(false);
+
+    unsafe {
+        let _ = KillTimer(Some(modal), TIMER_MODAL_ANIM);
+        let _ = EnableWindow(parent, true);
+        let _ = DestroyWindow(modal);
+        let _ = DestroyWindow(backdrop);
+        if IsWindow(Some(parent)).as_bool() {
+            let _ = SetForegroundWindow(parent);
+        }
+        if let Some(code) = repost_quit {
+            PostQuitMessage(code);
+        }
+    }
+    confirmed
 }
 
 fn find_hit(x: i32, y: i32) -> Option<HitId> {
