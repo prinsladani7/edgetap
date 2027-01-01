@@ -1264,8 +1264,11 @@ pub fn validate_url_target(url: &str, extra_schemes: &BTreeSet<String>) -> Resul
     if (scheme == "http" || scheme == "https") && !rest.starts_with("//") {
         return Err("http/https URL must start with '://'".to_string());
     }
-    if (scheme == "http" || scheme == "https") && rest.len() <= 2 {
-        return Err("http/https URL must contain a host".to_string());
+    if scheme == "http" || scheme == "https" {
+        let authority = rest[2..].split(['/', '?', '#']).next().unwrap_or("").trim();
+        if authority.is_empty() {
+            return Err("http/https URL must contain a host".to_string());
+        }
     }
     Ok(trimmed.to_string())
 }
@@ -1336,9 +1339,14 @@ pub fn save_config_atomic(path: &Path, config: &EdgeTapConfig) -> Result<(), Con
     }
 
     ensure_not_reparse_point(path)?;
-    let parent = path
+    let raw_parent = path
         .parent()
         .ok_or_else(|| ConfigError::UnsafePath("config path has no parent directory".into()))?;
+    let parent = if raw_parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        raw_parent
+    };
     ensure_not_reparse_point(parent)?;
     fs::create_dir_all(parent)?;
     ensure_not_reparse_point(parent)?;

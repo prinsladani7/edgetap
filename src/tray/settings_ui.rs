@@ -1,7 +1,7 @@
 //! True-black + light-blue native Win32/GDI interface for EdgeTap (`940 x 660`, PerMonitorV2).
 //!
 //! Styled after modern Windows 11 dark settings apps:
-//! - 7-section sidebar (`General`, `Sliders`, `Corners`, `Zones`, `Advanced`, `Privacy`, `About`)
+//! - 8-section sidebar (`General`, `Sliders`, `Corners`, `Shapes`, `Zones`, `Advanced`, `Privacy`, `About`)
 //! - Smooth 60 fps sliding light-blue active nav pill & animated toggle switches (0% idle CPU)
 //! - Bootstrap-style dark confirmation modal for resetting settings with scrim backdrop
 //! - Zero-flicker offscreen double-buffering (`WS_CLIPCHILDREN` + `BitBlt` + `WM_SETREDRAW`)
@@ -2196,11 +2196,18 @@ fn populate_controls_unlocked() {
 }
 
 fn save_all_unlocked() {
-    if let Err(e) = commit_slot_unlocked(true, false) {
+    let active_page = APP_UI
+        .with(|c| {
+            c.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|u| u.active_page))
+        })
+        .unwrap_or(0);
+    if let Err(e) = commit_slot_unlocked(active_page == 2, false) {
         set_status_unlocked(&format!("Corner shortcut: {e}"), 2);
         return;
     }
-    if let Err(e) = commit_shape_unlocked(true, false) {
+    if let Err(e) = commit_shape_unlocked(active_page == 3, false) {
         set_status_unlocked(&format!("Shape shortcut: {e}"), 2);
         return;
     }
@@ -5504,6 +5511,8 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
                     if let Some(ref exe) = exe_path {
                         let _ = set_autostart_enabled(false, exe);
                     }
+                    // Stop file logging BEFORE deleting %LOCALAPPDATA%\EdgeTap so we never recreate it.
+                    ctrl.set_file_logging(false);
                     let _ = std::fs::remove_dir_all(&cfg_dir);
                     if let Some(appdata) = std::env::var_os("APPDATA") {
                         let _ = std::fs::remove_dir_all(
@@ -5512,7 +5521,6 @@ fn handle_hit_click(hwnd: HWND, id: HitId) {
                     }
                     let _ = std::fs::remove_file(inst_dir.join("config.toml"));
                     let _ = std::fs::remove_file(inst_dir.join("config.toml.bak"));
-                    ctrl.log_warn("uninstall", "Portable reset complete");
                     let _ = unsafe {
                         MessageBoxW(
                             Some(hwnd),

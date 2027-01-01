@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_SZ, REG_VALUE_TYPE,
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_EXPAND_SZ, REG_SZ,
+    REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -71,7 +72,7 @@ fn query_default_reg_path(root: HKEY, subkey_w: &[u16]) -> Option<PathBuf> {
         )
     }
     .is_ok()
-        && reg_type == REG_SZ
+        && (reg_type == REG_SZ || reg_type == REG_EXPAND_SZ)
         && size >= 4;
     let result = if ok {
         let mut buf = vec![0u8; size as usize];
@@ -92,7 +93,13 @@ fn query_default_reg_path(root: HKEY, subkey_w: &[u16]) -> Option<PathBuf> {
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             let raw = String::from_utf16_lossy(&words);
-            let s = raw.trim_end_matches('\0').trim().trim_matches('"');
+            let unexpanded = raw.trim_end_matches('\0').trim();
+            let expanded = if reg_type == REG_EXPAND_SZ && unexpanded.contains('%') {
+                expand_env_vars(unexpanded)
+            } else {
+                unexpanded.to_string()
+            };
+            let s = expanded.trim().trim_matches('"');
             if s.is_empty() {
                 None
             } else {
@@ -106,6 +113,20 @@ fn query_default_reg_path(root: HKEY, subkey_w: &[u16]) -> Option<PathBuf> {
     };
     let _ = unsafe { RegCloseKey(hkey) };
     result
+}
+
+fn expand_env_vars(input: &str) -> String {
+    let src: Vec<u16> = input.encode_utf16().chain(Some(0)).collect();
+    let needed = unsafe { ExpandEnvironmentStringsW(PCWSTR(src.as_ptr()), None) };
+    if needed == 0 || needed > 32_768 {
+        return input.to_string();
+    }
+    let mut dst = vec![0u16; needed as usize];
+    let written = unsafe { ExpandEnvironmentStringsW(PCWSTR(src.as_ptr()), Some(&mut dst)) };
+    if written == 0 || written as usize > dst.len() {
+        return input.to_string();
+    }
+    String::from_utf16_lossy(&dst[..(written as usize).saturating_sub(1)])
 }
 
 /// Resolve an explicit executable path or a bare name against `%SystemRoot%\System32`, `%PATH%`,
@@ -232,7 +253,7 @@ impl SafeActionExecutor {
                 },
             },
             ActionConfig::MediaPlayPause => {
-                if send_key_chord(&[], VK_MEDIA_PLAY_PAUSE) {
+                if send_key_chords_without_alt(&[], VK_MEDIA_PLAY_PAUSE, 1) {
                     ActionResult::Executed {
                         action: "media_play_pause".to_string(),
                     }
@@ -337,27 +358,33 @@ impl SafeActionExecutor {
 
 fn dispatch_hotkey(preset: HotkeyPreset) -> bool {
     match preset {
-        HotkeyPreset::WinShiftS => send_key_chord(&[VK_LWIN, VK_LSHIFT], VK_S),
-        HotkeyPreset::CtrlShiftEsc => send_key_chord(&[VK_LCONTROL, VK_LSHIFT], VK_ESCAPE),
-        HotkeyPreset::WinD => send_key_chord(&[VK_LWIN], VK_D),
-        HotkeyPreset::WinE => send_key_chord(&[VK_LWIN], VK_E),
-        HotkeyPreset::AltTab => send_key_chord(&[VK_LMENU], VK_TAB),
-        HotkeyPreset::VolumeMute => send_key_chord(&[], VK_VOLUME_MUTE),
-        HotkeyPreset::MediaPlayPause => send_key_chord(&[], VK_MEDIA_PLAY_PAUSE),
-        HotkeyPreset::MediaNext => send_key_chord(&[], VK_MEDIA_NEXT_TRACK),
-        HotkeyPreset::MediaPrev => send_key_chord(&[], VK_MEDIA_PREV_TRACK),
-        HotkeyPreset::MediaStop => send_key_chord(&[], VK_MEDIA_STOP),
-        HotkeyPreset::TaskView => send_key_chord(&[VK_LWIN], VK_TAB),
-        HotkeyPreset::ClipboardHistory => send_key_chord(&[VK_LWIN], VK_V),
-        HotkeyPreset::EmojiPicker => send_key_chord(&[VK_LWIN], VK_OEM_PERIOD),
-        HotkeyPreset::PrevTab => send_key_chord(&[VK_LCONTROL, VK_LSHIFT], VK_TAB),
-        HotkeyPreset::NextTab => send_key_chord(&[VK_LCONTROL], VK_TAB),
-        HotkeyPreset::CloseTab => send_key_chord(&[VK_LCONTROL], VK_W),
-        HotkeyPreset::ReopenTab => send_key_chord(&[VK_LCONTROL, VK_LSHIFT], VK_T),
-        HotkeyPreset::PrevDesktop => send_key_chord(&[VK_LCONTROL, VK_LWIN], VK_LEFT),
-        HotkeyPreset::NextDesktop => send_key_chord(&[VK_LCONTROL, VK_LWIN], VK_RIGHT),
-        HotkeyPreset::ZoomIn => send_key_chord(&[VK_LCONTROL], VK_OEM_PLUS),
-        HotkeyPreset::ZoomOut => send_key_chord(&[VK_LCONTROL], VK_OEM_MINUS),
+        HotkeyPreset::WinShiftS => send_key_chords_without_alt(&[VK_LWIN, VK_LSHIFT], VK_S, 1),
+        HotkeyPreset::CtrlShiftEsc => {
+            send_key_chords_without_alt(&[VK_LCONTROL, VK_LSHIFT], VK_ESCAPE, 1)
+        }
+        HotkeyPreset::WinD => send_key_chords_without_alt(&[VK_LWIN], VK_D, 1),
+        HotkeyPreset::WinE => send_key_chords_without_alt(&[VK_LWIN], VK_E, 1),
+        HotkeyPreset::AltTab => send_key_chords_without_alt(&[VK_LMENU], VK_TAB, 1),
+        HotkeyPreset::VolumeMute => send_key_chords_without_alt(&[], VK_VOLUME_MUTE, 1),
+        HotkeyPreset::MediaPlayPause => send_key_chords_without_alt(&[], VK_MEDIA_PLAY_PAUSE, 1),
+        HotkeyPreset::MediaNext => send_key_chords_without_alt(&[], VK_MEDIA_NEXT_TRACK, 1),
+        HotkeyPreset::MediaPrev => send_key_chords_without_alt(&[], VK_MEDIA_PREV_TRACK, 1),
+        HotkeyPreset::MediaStop => send_key_chords_without_alt(&[], VK_MEDIA_STOP, 1),
+        HotkeyPreset::TaskView => send_key_chords_without_alt(&[VK_LWIN], VK_TAB, 1),
+        HotkeyPreset::ClipboardHistory => send_key_chords_without_alt(&[VK_LWIN], VK_V, 1),
+        HotkeyPreset::EmojiPicker => send_key_chords_without_alt(&[VK_LWIN], VK_OEM_PERIOD, 1),
+        HotkeyPreset::PrevTab => send_key_chords_without_alt(&[VK_LCONTROL, VK_LSHIFT], VK_TAB, 1),
+        HotkeyPreset::NextTab => send_key_chords_without_alt(&[VK_LCONTROL], VK_TAB, 1),
+        HotkeyPreset::CloseTab => send_key_chords_without_alt(&[VK_LCONTROL], VK_W, 1),
+        HotkeyPreset::ReopenTab => send_key_chords_without_alt(&[VK_LCONTROL, VK_LSHIFT], VK_T, 1),
+        HotkeyPreset::PrevDesktop => {
+            send_key_chords_without_alt(&[VK_LCONTROL, VK_LWIN], VK_LEFT, 1)
+        }
+        HotkeyPreset::NextDesktop => {
+            send_key_chords_without_alt(&[VK_LCONTROL, VK_LWIN], VK_RIGHT, 1)
+        }
+        HotkeyPreset::ZoomIn => send_key_chords_without_alt(&[VK_LCONTROL], VK_OEM_PLUS, 1),
+        HotkeyPreset::ZoomOut => send_key_chords_without_alt(&[VK_LCONTROL], VK_OEM_MINUS, 1),
     }
 }
 

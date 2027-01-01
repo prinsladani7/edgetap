@@ -29,7 +29,7 @@ foreach ($doc in @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
 
 if ($EnableAutostart) {
     $exe = Join-Path $InstallDir 'edgetap.exe'
-    Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'EdgeTap' -Value "`"$exe`""
+    Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'EdgeTap' -Value "`"$exe`" --background"
     Write-Host "Enabled per-user autostart: HKCU\Software\Microsoft\Windows\CurrentVersion\Run\EdgeTap"
 }
 

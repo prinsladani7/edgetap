@@ -783,6 +783,22 @@ mod win_net {
         let _ = fs::remove_file(&final_path);
         fs::rename(&part_path, &final_path)
             .map_err(|e| format!("Could not finalize update file: {e}"))?;
+        // Prune older downloaded update files so %LOCALAPPDATA%\EdgeTap\updates stays small.
+        if let Ok(entries) = fs::read_dir(dest_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p == final_path || !p.is_file() {
+                    continue;
+                }
+                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                    if name.starts_with("EdgeTap-")
+                        && (name.ends_with(".exe") || name.ends_with(".exe.part"))
+                    {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+            }
+        }
         on_progress(100);
         Ok(final_path)
     }

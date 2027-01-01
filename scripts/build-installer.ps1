@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.27.0',
+    [string]$Version = '0.27.1',
     [string]$TargetDir = 'target\x86_64-pc-windows-msvc\release'
 )
 
@@ -48,7 +48,8 @@ $body = New-Object byte[] ($payloadBytes.Length + $manifestBytes.Length)
 [System.Buffer]::BlockCopy($payloadBytes, 0, $body, 0, $payloadBytes.Length)
 [System.Buffer]::BlockCopy($manifestBytes, 0, $body, $payloadBytes.Length, $manifestBytes.Length)
 
-$crcType = Add-Type -MemberDefinition @'
+if (-not ('EdgeTapBuild.Crc32Helper' -as [type])) {
+    Add-Type -MemberDefinition @'
 public static uint Compute(byte[] data) {
     uint crc = 0xFFFFFFFFu;
     for (int i = 0; i < data.Length; i++) {
@@ -60,7 +61,8 @@ public static uint Compute(byte[] data) {
     }
     return ~crc;
 }
-'@ -Name 'Crc32Helper' -Namespace 'EdgeTapBuild' -PassThru
+'@ -Name 'Crc32Helper' -Namespace 'EdgeTapBuild' | Out-Null
+}
 $crc = [EdgeTapBuild.Crc32Helper]::Compute($body)
 
 $stubBytes = [System.IO.File]::ReadAllBytes($StubExe)

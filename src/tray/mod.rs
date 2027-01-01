@@ -1,6 +1,6 @@
 //! Native Win32 System Tray Icon, Popup Menu, Floating OSD & App Window Coordinator.
 //!
-//! - Launches the 6-page `settings_ui` app window on interactive start (hidden in tray under `--background`).
+//! - Launches the 8-page `settings_ui` app window on interactive start (hidden in tray under `--background`).
 //! - Second instance focuses the already-running app window via `WM_OPEN_SETTINGS`.
 //! - Destroys window HWNDs/GDI objects on Hide to Tray and trims working set for minimal idle RAM.
 //! - Zero `RefCell` borrows held across `TrackPopupMenu`, `MessageBoxW`, `ShellExecuteW`, or UI calls.
@@ -510,11 +510,17 @@ fn dispatch_tray_command_unlocked(snap: &PopupSnap, cmd_id: usize) {
         CMD_TOGGLE_AUTOSTART => {
             let target = !is_autostart_enabled();
             match std::env::current_exe() {
-                Ok(exe) => {
-                    if let Err(e) = set_autostart_enabled(target, &exe) {
-                        show_msg(snap.hwnd, "EdgeTap Autostart", &e, true);
+                Ok(exe) => match set_autostart_enabled(target, &exe) {
+                    Ok(()) => {
+                        let mut cfg = snap.controller.config();
+                        cfg.app.start_with_windows = target;
+                        if let Err(e) = snap.controller.save_config_quiet(cfg) {
+                            snap.controller.log_warn("config", &e);
+                        }
+                        settings_ui::refresh_live_status_from_external();
                     }
-                }
+                    Err(e) => show_msg(snap.hwnd, "EdgeTap Autostart", &e, true),
+                },
                 Err(e) => show_msg(snap.hwnd, "EdgeTap Autostart", &e.to_string(), true),
             }
         }

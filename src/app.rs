@@ -2,7 +2,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -445,6 +445,7 @@ pub struct AppController {
     update_status: Arc<Mutex<crate::updater::UpdateStatus>>,
     update_busy: Arc<AtomicBool>,
     update_listener: UpdateListener,
+    update_init_stop: Arc<(Mutex<bool>, Condvar)>,
     engine_thread: Option<JoinHandle<()>>,
     action_thread: Option<JoinHandle<()>>,
 }
@@ -566,6 +567,7 @@ impl AppController {
             update_status: Arc::new(Mutex::new(crate::updater::UpdateStatus::NotChecked)),
             update_busy: Arc::new(AtomicBool::new(false)),
             update_listener: Arc::new(Mutex::new(None)),
+            update_init_stop: Arc::new((Mutex::new(false), Condvar::new())),
             engine_thread: Some(engine_thread),
             action_thread: Some(action_thread),
         });
@@ -782,15 +784,27 @@ impl AppController {
         {
             return;
         }
-        let me = Arc::clone(self);
+        let weak = Arc::downgrade(self);
+        let stop = Arc::clone(&self.update_init_stop);
         let _ = thread::Builder::new()
             .name("edgetap-update-init".to_string())
             .stack_size(128 * 1024)
             .spawn(move || {
                 // Keep cold startup instant and idle RAM minimal before a single background check.
-                thread::sleep(Duration::from_secs(10));
-                if me.config().app.check_updates {
-                    me.start_update_check(false);
+                // Hold only a Weak ref so exiting within 10s still runs AppController::shutdown().
+                let (lock, cvar) = &*stop;
+                let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                let (guard, _) = cvar
+                    .wait_timeout_while(guard, Duration::from_secs(10), |stopped| !*stopped)
+                    .unwrap_or_else(|p| p.into_inner());
+                if *guard {
+                    return;
+                }
+                drop(guard);
+                if let Some(me) = weak.upgrade() {
+                    if me.config().app.check_updates {
+                        me.start_update_check(false);
+                    }
                 }
             });
     }
@@ -1179,6 +1193,11 @@ impl AppController {
 
     pub fn shutdown(&mut self) {
         self.logger.info("app", "Shutting down EdgeTap cleanly");
+        {
+            let (lock, cvar) = &*self.update_init_stop;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            cvar.notify_all();
+        }
         if let Some(mut adapter) = self
             .adapter
             .lock()

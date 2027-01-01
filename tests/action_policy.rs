@@ -33,6 +33,9 @@ fn enforces_url_scheme_allowlist() {
     let empty = BTreeSet::new();
     assert!(validate_url_target("https://learn.microsoft.com/", &empty).is_ok());
     assert!(validate_url_target("http://localhost:8080/status", &empty).is_ok());
+    assert!(validate_url_target("https:///", &empty).is_err());
+    assert!(validate_url_target("https://?x=1", &empty).is_err());
+    assert!(validate_url_target("https://#frag", &empty).is_err());
     assert!(validate_url_target("javascript:alert(1)", &empty).is_err());
     assert!(validate_url_target("file:///C:/Windows/win.ini", &empty).is_err());
     assert!(validate_url_target("ms-settings:devices-touchpad", &empty).is_err());

@@ -306,7 +306,17 @@ impl ComWmiState {
     }
 
     fn get_current(&mut self) -> Result<u8, BackendError> {
-        let targets = self.query_targets()?;
+        let had_svc = self.services.is_some();
+        let targets = match self.query_targets() {
+            Ok(t) => t,
+            Err(_) if had_svc => {
+                // Reconnect WMI session once if invalidated after sleep/resume.
+                self.services = None;
+                self.cached_target = None;
+                self.query_targets()?
+            }
+            Err(e) => return Err(e),
+        };
         let active = targets.into_iter().find(|t| t.active).ok_or_else(|| {
             BackendError::Unavailable("no active internal panel brightness target".to_string())
         })?;
@@ -317,9 +327,10 @@ impl ComWmiState {
     }
 
     fn set_percent(&mut self, requested: u8) -> Result<u8, BackendError> {
+        let had_svc = self.services.is_some();
         match self.set_percent_once(requested) {
             Ok(v) => Ok(v),
-            Err(BackendError::Platform { .. }) => {
+            Err(BackendError::Platform { .. }) | Err(BackendError::Unavailable(_)) if had_svc => {
                 // Reconnect WMI session once after sleep/display topology invalidation.
                 self.services = None;
                 self.cached_target = None;
